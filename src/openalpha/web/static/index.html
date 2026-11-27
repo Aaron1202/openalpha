@@ -34,6 +34,9 @@
           <button class="tab" data-tab="quant" role="tab">
             <svg viewBox="0 0 24 24"><path d="M3 20h18"/><path d="M4 16l5-5 3.5 2.5L20 6"/><path d="M16 6h4v4"/></svg><span>量化分析</span>
           </button>
+          <button class="tab" data-tab="screener" role="tab">
+            <svg viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg><span>三周期选股</span>
+          </button>
           <button class="tab" data-tab="market" role="tab">
             <svg viewBox="0 0 24 24"><path d="M12 3v9l7.8 4.5A9 9 0 1 1 12 3z"/><path d="M15 3.5A9 9 0 0 1 21 12h-6z"/></svg><span>行情与组合</span>
           </button>
@@ -163,7 +166,7 @@
               <label>数据时点（as_of）<input id="research-as-of" placeholder="2026-11-27 / 2026Q2"></label>
               <label>标的代码<input id="research-ticker" placeholder="600519"></label>
               <label>数据源<select id="research-provider"><option value="none">不接入（仅输入）</option><option value="cninfo">巨潮资讯网公告</option></select></label>
-              <label>内置技能<select id="research-skills"><option value="none">不启用</option><option value="all">全部启用</option><option value="valuation">估值</option><option value="financial_statement">财报</option><option value="debate">多空辩论</option><option value="backtest_overfit">回测审计</option><option value="quantitative">量化</option><option value="trader_playbook">交易员规则</option></select></label>
+              <label>内置技能<select id="research-skills"><option value="none">不启用</option><option value="all">全部启用</option><option value="valuation">估值</option><option value="financial_statement">财报</option><option value="debate">多空辩论</option><option value="backtest_overfit">回测审计</option><option value="quantitative">量化</option><option value="trader_playbook">交易员规则</option><option value="stock_screener">三周期选股</option></select></label>
               <label>报告类型<select id="research-report-type"><option value="">全部公告</option><option value="annual">年报</option><option value="semiannual">半年报</option><option value="quarterly">季报</option></select></label>
               <label>本地笔记关键词<input id="research-keywords" placeholder="逗号分隔，默认用问题检索"></label>
               <label class="check"><input type="checkbox" id="research-strict"> 严格时点（非法时点直接报错）</label>
@@ -189,6 +192,28 @@
             </form>
           </div>
           <div id="quant-result" class="result"></div>
+        </section>
+
+        <!-- 三周期选股 -->
+        <section class="panel" id="tab-screener">
+          <div class="card">
+            <h2>三周期选股引擎</h2>
+            <p class="hint">候选池由你显式给出，日 K 与快照来自真实行情 provider（第三方 · secondary · 需核实原文）。引擎只做规则化排序与命中理由，不预测涨跌、不内置股票池；缺因子时跳过并重新归一化权重，绝不补 0 分冒充已评估。中长线若无带出处的基本面数据，只按价格序列排序并标注为部分置信度。</p>
+            <div id="screener-horizons" class="result"></div>
+          </div>
+          <div class="card">
+            <h2>运行一次真实行情选股</h2>
+            <form id="screener-form" class="form-grid">
+              <label>持仓周期<select id="screener-horizon"></select></label>
+              <label>输出前 N 名<input id="screener-limit" type="number" min="1" max="50" value="5"></label>
+              <label>日 K 条数（10–500）<input id="screener-kline-limit" type="number" min="10" max="500" value="250"></label>
+              <label class="check"><input type="checkbox" id="screener-use-quote" checked> 同时取实时快照补充证据</label>
+              <label class="wide">候选代码（逗号分隔，最多 50 只；以下为示例，可替换）<input id="screener-symbols" value="600519,000858,601318,000001,600036"></label>
+              <label class="wide">基本面（可选 JSON，按代码索引；每项需 value / source / as_of / quality）<textarea wrap="off" id="screener-fundamentals" rows="4" placeholder='{"600519":{"roe":{"value":25,"source":"公司年报","as_of":"2025-12-31","quality":"primary"}}}'></textarea></label>
+              <div class="wide actions"><button type="submit" class="primary">运行选股</button><span class="hint" id="screener-hint"></span></div>
+            </form>
+          </div>
+          <div id="screener-result" class="result"></div>
         </section>
 
         <!-- 交易员工作台 -->

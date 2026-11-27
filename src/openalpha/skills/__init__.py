@@ -9,6 +9,7 @@ from .base import Skill
 from .debate import DebateSkill
 from .financials import FinancialStatementSkill
 from .quant import QuantitativeSkill
+from .screener import StockScreenerSkill
 from .trading import TraderPlaybookSkill
 from .valuation import ValuationSkill
 
@@ -22,6 +23,7 @@ BUILTIN_SKILLS = (
     BacktestOverfitSkill,
     QuantitativeSkill,
     TraderPlaybookSkill,
+    StockScreenerSkill,
 )
 
 
@@ -46,6 +48,7 @@ __all__ = [
     "DebateSkill",
     "FinancialStatementSkill",
     "QuantitativeSkill",
+    "StockScreenerSkill",
     "TraderPlaybookSkill",
     "Skill",
     "ValuationSkill",

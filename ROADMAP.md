@@ -131,4 +131,13 @@
 - 顺手修正 `/api/overview` 能力文案（五个 → 六个内置技能），补上「真实行情价与证据链」一项；研究报告页技能下拉补齐 `trader_playbook`。
 - 验证：189 → 191 项单测全通过；无头浏览器 DOM 校验与交互自测（页签跳转、hash、量化 / 研究表单、图表、Toast、表格）全部通过，桌面与窄屏截图无错位。未做：暗色主题切换、可拖拽布局（依赖使用者偏好反馈）。
 
+### 三周期选股交付记录（2026-11-27，v0.12）
+
+- 新增 `screener.py` 计算核心：三套因子体系（`ultra_short` 7 项、`short` 7 项、`medium_long` 7 项），全部由显式给定的 OHLCV 确定性计算；缺因子跳过并对剩余权重重新归一化，绝不补 0 分冒充已评估。输出 `openalpha.screener/v1`，含排序、逐因子得分与观测值证据、命中理由、数据缺口与免责声明。
+- 设计决定：不内置股票池、不预测涨跌、不构成荐股。候选池与日 K 必须显式提供；因子阈值是方法论默认值。得分 ≥ 60 且进入前 N 名才标「入选观察」，未达标者只作排序参考；中长线无带出处的基本面数据时标 `partial` 置信度，且明确说明仅按价格序列排序。
+- 新增 `tools/screener.py` 与 `skills/screener.py`（`stock_screener`，默认不启用），注册进 `agent` / `tools` / `skills` / CLI `--skills`；calculator 忽略 `screener` 输入段。评分结论标记 `unverified`，观测值继承 provider 的 `source` / `as_of` / `quality`。
+- 新增 CLI `screen`：`--symbols` / `--horizon` / `--limit` / `--kline-limit` / `--no-quote` / `--fundamentals` / `--json`，默认接东方财富真实日 K 与快照；`collect()` 逐只取数，失败只写缺口不中断。真实演练：3 只 A 股取到 2026-11-27 真实日 K，短线周期 600519 得 62.58 分且置信度 full。
+- Web 工作台新增「三周期选股」页签与 `/api/screener/horizons`、`/api/screener/run`；前端展示周期口径、因子权重、排序表、可折叠的逐因子证据明细、数据源与缺口；总览能力数、技能下拉与快速入口同步更新为 7 个技能 / 10 个页签 / 9 个入口。
+- 测试 191 → 221 项全通过；契约检查、JS 语法检查、真实行情 CLI 与 HTTP 冒烟通过。仍未做：真实基本面数据 provider（当前只接受调用方带出处输入）、社区评测数据集、更多市场行情源。
+
 > 想认领其中一项？直接在对应 issue 评论"认领"，或开一个 PR 草案。

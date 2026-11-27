@@ -63,6 +63,16 @@ python3 -m openalpha.cli research "量化分析" --skills quantitative \
   --numbers '{"quant":{"prices":[100,110,99,108.9,120,132],"indicators":["cumulative_return","volatility","max_drawdown","sharpe","sma"],"params":{"sma":{"period":5}}}}' \
   --as-of 2026-11-27 --json
 
+# 三周期选股：候选池必须显式给出，日 K / 快照来自真实行情 provider
+python3 -m openalpha.cli screen --symbols 600519,000858,601318 \
+  --horizon short --limit 3 --kline-limit 150
+# 周期：ultra_short 超短线 / short 短线 / medium_long 中长线
+# --json 输出完整排序、逐因子证据链与数据缺口；--no-quote 仅用日 K
+# --fundamentals 传入以代码为键、逐项带 value/source/as_of/quality 的 JSON 文件
+
+# 离线技能路径：把候选日 K 与出处放进 numbers.screener（结构见下节），
+# 用 --skills stock_screener 产出带出处的 Evidence；引擎不内置任何默认股票池
+
 # 资深交易员规则：仓位由风险预算反推，缺失的集中度输入会写入数据缺口
 python3 -m openalpha.cli research "仓位检查" --skills trader_playbook \
   --numbers '{"trader":{"capability":"position_size","config":{"account_equity":100000,"entry":10,"stop":9.2,"risk_pct":1,"existing_exposure_pct":30,"max_exposure_pct":60}}}' \
@@ -117,6 +127,24 @@ Provider 必须声明 `quality` 契约（仅 `primary` / `secondary`），提交
 
 用 `indicators` 选择需要的指标，`params` 传各指标参数；不传则计算全部可算指标。序列为空、含非数/非正数、周期超过序列长度时会写入数据缺口，**不会生成任何占位数字**；只有 `returns` 而没有 `prices` 时，依赖价格区间的最大回撤、卡玛与技术指标会被明确跳过。这些数据未经外部核实，不能等同于真实行情——接入真实行情 provider 前，它们只适合做方法论演示与口径校验。
 
+### 三周期选股
+
+`stock_screener` 技能与 `screen` 命令按持仓周期分层筛选，输出 `openalpha.screener/v1`：排序表、逐因子得分与观测值证据、命中理由、数据缺口与免责声明。**它不内置股票池、不预测涨跌、不构成荐股**，候选代码、日 K 与出处必须显式提供；因子阈值是方法论默认值，不是任何市场的历史最优参数。
+
+| 周期 | 持仓区间 | 最少日 K | 主要因子 |
+| --- | --- | --- | --- |
+| `ultra_short` 超短线 | 1–3 个交易日（T+1 为主） | 25 | 3 日动量、量比、收盘位置、20 日突破、振幅、RSI；当日涨幅 ≥9.5% 由强度因子降分以抑制追高 |
+| `short` 短线 | 1–4 周 | 65 | 均线多头结构、20 日动量、MACD 柱、RSI、量能趋势、60 日回撤、MA20 斜率 |
+| `medium_long` 中长线 | 3–12 个月及以上 | 130 | 站上 MA120、120 日动量、波动率、最大回撤、Calmar、MA60 斜率，以及可选基本面（ROE / PE / PB / 营收增速 / 利润增速） |
+
+- **真实数据**：CLI `screen` 与 Web 页签逐只拉取东方财富公开日 K（可选实时快照），来源固定标记 `secondary`、需核实原文；取数失败只写缺口，绝不编造价格。
+- **证据链**：每个观测值都带 `source` / `as_of` / `quality`；评分结论标记 `unverified`（本地规则计算）。
+- **缺因子不补 0**：日 K 不足、均量为零、基本面未给或缺少出处时跳过该因子，对剩余权重重新归一化，并把标的标为 `partial` 置信度；全缺数据时 `insufficient_data`，不输出评分。
+- **入选观察**：得分 ≥ 60 且排进前 N 名才标 ★；未达标者仍展示在排序表中，仅作规则排序参考。中长线若没有带出处的基本面数据，评分仅基于价格序列。
+- **离线用法**：`--skills stock_screener` 时把 `numbers.screener` 设为 `{horizon, top_n, candidates}`，每个候选含 `symbol`、`bars`（`date/open/close/high/low/volume/amount` 升序数组）、`source`、`as_of`、`quality`，可选 `quote` 与 `fundamentals`（每项也必须自带 `value/source/as_of/quality`）。
+
+Web 工作台提供「三周期选股」页签，可切换周期查看因子口径、粘贴候选代码与可选基本面 JSON，并展开每个因子的观测值与出处。
+
 ### 资深交易员规则
 
 `trader_playbook` 技能（默认不启用）把资深交易员的能力拆成七项可复核规则，全部通过 `--numbers.trader` 提供显式输入：
@@ -139,6 +167,7 @@ Provider 必须声明 `quality` 契约（仅 `primary` / `secondary`），提交
 
 - **研究报告**：填写问题、输入数字、时点、标的与技能，直接得到 `openalpha.report/v1` 证据链（结论 / 证据 / 缺口 / 审计标记 / 分歧 / 免责声明）。
 - **量化分析**：粘贴价格或收益序列，勾选指标，结果按证据口径标注来源与时点，并附输入序列走势图。
+- **三周期选股**：显式输入候选池，逐只接真实日 K（可选快照）做超短线 / 短线 / 中长线规则化排序；展示周期口径、因子权重、命中理由、逐因子观测值证据与数据缺口，中长线可粘贴带出处的基本面 JSON。
 - **交易员工作台**：七项交易规则任选，内置示例配置，输出检查项、级别、数据缺口与交易场景专属风险提示。
 - **监控告警**：配置 14 类可计算规则（日内异动、成本止盈止损、追踪止盈、放量、主力资金流、均线/RSI/MACD/KDJ/布林、跳空、公告、每日复盘），单次扫描或由 CLI 按间隔常驻；同规则冷却去重，告警写入本地 JSONL 台账，公告首次扫描只建立基线。默认接入东方财富实时快照与日 K，扫描结果带 `data_sources` 字段列明 provider、来源与等级。主力资金流数值由调用方显式提供，无数据时写缺口。
 - **券商下单**：默认纸面预演。订单必须关联已登记的交易计划，买入需附带不宽于计划的止损，数量不得超过风险预算法上限，整手、追价与集中度逐项检查；网页端默认禁止提交，CLI 关闭 dry-run 后仍需显式确认短语。勾选「使用真实行情价」或传 `use_live_price` 后，以真实最新价替代写死的 `reference_price` 做限价偏离校验，订单未填 `price` 时按最新价自动定价；取价证据（provider / 来源 / 时点 / 等级 / 原文）写入风控检查与审计链，取价失败直接阻断而非回退旧价。真实券商只提供适配器协议，须由调用方注入官方客户端，工具不内置任何券商协议或密钥。
@@ -146,7 +175,7 @@ Provider 必须声明 `quality` 契约（仅 `primary` / `secondary`），提交
 - **数据源健康**：展示每个 provider / 工具的最近调用状态、耗时、失败次数与原因；进程重启后重置为未调用。
 - **反馈闭环**：录入反馈、生成 issue 正文、模拟 issue 同步与状态标签流转，和 GitHub Action 共用同一套台账解析逻辑。
 
-常用接口：`/api/overview`、`/api/research`、`/api/quant`、`/api/trading/capabilities`、`/api/trading/run`、`/api/monitor/rules`、`/api/monitor/config`、`/api/monitor/scan`、`/api/monitor/alerts`、`/api/broker/config`、`/api/broker/live-price`、`/api/broker/plans`、`/api/broker/preview`、`/api/broker/submit`、`/api/broker/orders`、`/api/broker/audit`、`/api/quote`、`/api/portfolios`、`/api/health`、`/api/feedback`。行情当前只覆盖 6 位 A 股代码；接口无数据或网络失败时返回数据缺口，不返回缓存价或占位价。展示层采用「深色侧边导航 + 浅色内容区」：九个页签按研究与数据 / 交易与执行 / 系统与协作分组，页头随页签切换并记忆 URL hash；总览页含 Hero、KPI 指标卡、能力标签、六步数据链路与八个快速入口。表格统一放进可滚动容器，JSON 输入框不软折行，加载态带 spinner，操作结果用 Toast 反馈；量化序列图带网格、渐变面积与首末点标记，按红涨绿跌着色。所有页面固定显示免责声明，页脚常驻风险提示条。
+常用接口：`/api/overview`、`/api/research`、`/api/quant`、`/api/screener/horizons`、`/api/screener/run`、`/api/trading/capabilities`、`/api/trading/run`、`/api/monitor/rules`、`/api/monitor/config`、`/api/monitor/scan`、`/api/monitor/alerts`、`/api/broker/config`、`/api/broker/live-price`、`/api/broker/plans`、`/api/broker/preview`、`/api/broker/submit`、`/api/broker/orders`、`/api/broker/audit`、`/api/quote`、`/api/portfolios`、`/api/health`、`/api/feedback`。行情当前只覆盖 6 位 A 股代码；接口无数据或网络失败时返回数据缺口，不返回缓存价或占位价。展示层采用「深色侧边导航 + 浅色内容区」：十个页签按研究与数据 / 交易与执行 / 系统与协作分组，页头随页签切换并记忆 URL hash；总览页含 Hero、KPI 指标卡、能力标签、六步数据链路与九个快速入口。表格统一放进可滚动容器，JSON 输入框不软折行，加载态带 spinner，操作结果用 Toast 反馈；量化序列图带网格、渐变面积与首末点标记，按红涨绿跌着色。所有页面固定显示免责声明，页脚常驻风险提示条。
 
 ## 项目结构
 
@@ -157,6 +186,7 @@ src/openalpha/
   models.py          # Evidence / Finding / Report 与免责声明
   asof.py            # 时点结构化解析（日期/月/季度/半年/年/区间）
   quant.py           # 量化计算核心：收益/风险/技术指标，严格输入校验
+  screener.py        # 三周期选股：因子体系、确定性评分、证据链与真实行情采集
   trading.py         # 资深交易员规则：计划/仓位/止损/体检/压力/监控/复盘
   monitor.py         # 常驻监控告警：规则判定、冷却去重、JSONL 台账、data_sources 证据
   broker.py          # 券商适配协议、真实行情取价（LivePrice）、纸面撮合、风控闸门与审计
@@ -165,9 +195,9 @@ src/openalpha/
   portfolio.py       # 本地组合台账与按需估值（不落盘外部价格）
   health.py          # provider / 工具健康度内存台账
   analysis/          # 综合器、冲突检测、发布前审计、Markdown/JSON 渲染
-  tools/             # 计算器、量化、交易员规则、本地笔记检索、行情工具
+  tools/             # 计算器、量化、三周期选股、交易员规则、本地笔记检索、行情工具
   providers/         # 数据源协议、巨潮公告、东方财富行情与日 K、来源等级契约
-  skills/            # 六个内置技能：估值、财报、辩论、回测审计、量化、交易员
+  skills/            # 七个内置技能：估值、财报、辩论、回测审计、量化、交易员、三周期选股
   feedback/          # 结构化反馈台账、issue 导出与同步
   web/               # 本地工作台：标准库 HTTP 服务、JSON API、静态前端
     static/          # 侧边导航、总览展示、SVG 图表与交互（原生 HTML/CSS/JS，无依赖）
@@ -185,7 +215,7 @@ docs/                # 架构、插件指南、数据规范
 
 ## 路线图
 
-见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.11（P0 + P1 + 六项内置技能 + 反馈自动同步 + 本地一体化工作台 + 资深交易员规则 + 常驻监控与受控下单 + 真实行情联动 + 展示层重构）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、六个内置技能、反馈 issue 自动同步、A 股行情与日 K provider、本地组合、数据源健康看板、14 类常驻监控告警与默认纸面的券商下单适配层均可用；监控与下单已接入东方财富真实行情，取价证据进入风控检查与审计链，真实数据演练记录见 [reports/live-trade-2026-11-27.md](reports/live-trade-2026-11-27.md)。社区评测数据集与更丰富市场的数据源仍在共建。技能默认不启用，用 `--skills all` 或注册接口开启。真实券商下单接口需调用方自行注入持牌券商官方客户端，本仓库不内置任何券商协议或密钥，也从未发送真实资金委托。展示层已重构为分组侧边导航、Hero 总览、KPI 与能力矩阵、数据链路图、快速入口、可滚动表格、加载态与 Toast 反馈，并保留红涨绿跌与固定免责声明。
+见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.12（P0 + P1 + 七项内置技能 + 反馈自动同步 + 本地一体化工作台 + 资深交易员规则 + 常驻监控与受控下单 + 真实行情联动 + 展示层重构 + 三周期选股）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、七个内置技能、反馈 issue 自动同步、A 股行情与日 K provider、本地组合、数据源健康看板、14 类常驻监控告警与默认纸面的券商下单适配层均可用；监控与下单已接入东方财富真实行情，取价证据进入风控检查与审计链，真实数据演练记录见 [reports/live-trade-2026-11-27.md](reports/live-trade-2026-11-27.md)。新增超短线 / 短线 / 中长线三周期选股：候选池显式输入、真实日 K 驱动、逐因子证据链、缺因子重新归一化权重，CLI `screen` 与 Web 页签均可运行；未取得带出处的基本面数据时中长线只按价格序列排序并标为部分置信度。社区评测数据集与更丰富市场的数据源仍在共建。技能默认不启用，用 `--skills all` 或注册接口开启。真实券商下单接口需调用方自行注入持牌券商官方客户端，本仓库不内置任何券商协议或密钥，也从未发送真实资金委托。展示层已重构为分组侧边导航、Hero 总览、KPI 与能力矩阵、数据链路图、快速入口、可滚动表格、加载态与 Toast 反馈，并保留红涨绿跌与固定免责声明。
 
 ## 许可
 

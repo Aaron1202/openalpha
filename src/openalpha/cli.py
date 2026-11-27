@@ -7,9 +7,9 @@ import json
 import re
 from datetime import date
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
-from . import broker, monitor
+from . import broker, monitor, screener
 from .agent import ResearchAgent, create_default_registry
 from .analysis import render_json, render_markdown
 from .calendar import CNTradingCalendar
@@ -64,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
     research.add_argument(
         "--skills",
         default="none",
-        help="内置技能（默认 none）：all / none / 逗号分隔的技能名（valuation,financial_statement,debate,backtest_overfit,quantitative,trader_playbook）",
+        help="内置技能（默认 none）：all / none / 逗号分隔的技能名（valuation,financial_statement,debate,backtest_overfit,quantitative,trader_playbook,stock_screener）",
     )
 
     add = sub.add_parser("feedback-add", help="记录一条社区反馈")
@@ -136,11 +136,100 @@ def build_parser() -> argparse.ArgumentParser:
     log = sub.add_parser("broker-log", help="查看订单与风控审计")
     log.add_argument("--audit", help="风控审计路径（JSONL）")
 
+    screen = sub.add_parser(
+        "screen",
+        help="三周期选股：接真实日 K / 快照做规则化排序（不内置股票池）",
+    )
+    screen.add_argument(
+        "--symbols", required=True,
+        help="候选 A 股代码，逗号分隔字符串或 JSON 数组，如 600519,000858",
+    )
+    screen.add_argument(
+        "--horizon", choices=list(screener.HORIZON_ORDER), default="short",
+        help="持仓周期：ultra_short 超短线 / short 短线 / medium_long 中长线",
+    )
+    screen.add_argument("--limit", type=int, default=5, help="输出前 N 名，默认 5")
+    screen.add_argument(
+        "--kline-limit", type=int, default=250,
+        help="每只标的取多少根日 K（10–500），默认 250",
+    )
+    screen.add_argument(
+        "--no-quote", action="store_true", help="不取实时快照，仅用日 K 计算因子",
+    )
+    screen.add_argument(
+        "--fundamentals",
+        help="基本面 JSON 文件：以代码为键，每项需带 value/source/as_of/quality",
+    )
+    screen.add_argument(
+        "--json", action="store_true", help="输出完整结果与证据链 JSON（默认输出摘要）",
+    )
+
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    if args.command == "screen":
+        try:
+            raw_symbols: Any = args.symbols
+            if str(raw_symbols).strip().startswith("["):
+                raw_symbols = json.loads(raw_symbols)
+            fundamentals = None
+            if args.fundamentals:
+                fundamentals = json.loads(
+                    Path(args.fundamentals).read_text(encoding="utf-8")
+                )
+                if not isinstance(fundamentals, dict):
+                    raise ValueError("--fundamentals 文件内容必须是以代码为键的对象")
+            candidates, gaps, sources = screener.collect(
+                raw_symbols,
+                kline_provider=EastmoneyKlineProvider(),
+                quote_provider=None if args.no_quote else EastmoneyQuoteProvider(),
+                kline_limit=args.kline_limit,
+                fundamentals=fundamentals,
+            )
+            outcome = screener.run_screen(
+                args.horizon, candidates, top_n=args.limit, data_sources=sources
+            )
+            outcome.gaps = gaps + outcome.gaps
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            print(f"输入错误：{exc}")
+            return 2
+        if args.json:
+            print(json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2))
+            return 0
+        spec = screener.HORIZONS[args.horizon]
+        print(f"OpenAlpha 三周期选股 · {spec['label']}（{spec['holding_period']}）")
+        print(
+            f"候选 {outcome.universe_size} 只 / 有效评分 {outcome.scored_count} 只 / "
+            f"入选观察 {outcome.selected_count} 只（前 {outcome.top_n} 名且 ≥ {screener.PASS_SCORE:g} 分）"
+            f" · 数据时点 {outcome.as_of or '缺失'}"
+        )
+        print("下表展示全部有效评分标的，★ 为入选观察；未标星者仅为规则排序参考。")
+        for item in outcome.data_sources:
+            print(
+                f"数据源：{item['name']}（{item['quality']}）· {item['source']} · {item['used_for']}"
+            )
+        status_label = {"pass": "入选观察", "watch": "观察", "insufficient_data": "数据不足"}
+        for item in outcome.candidates:
+            if item.score is None:
+                detail = item.gaps[0] if item.gaps else "无有效因子"
+                print(f"  --  {item.symbol}  数据不足：{detail}")
+                continue
+            print(
+                f"  {item.rank:>2}. {item.symbol}  {item.score:.2f} 分  "
+                f"{status_label[item.status]}  置信度 {item.confidence}"
+                + ("  ★" if item.selected else "")
+            )
+            for reason in item.reasons[:2]:
+                print(f"      · {reason}")
+        if outcome.gaps:
+            print(f"数据缺口（{len(outcome.gaps)} 项，前 5 条）：")
+            for gap in outcome.gaps[:5]:
+                print(f"  - {gap}")
+        print("风险提示：仅为规则化排序，不构成投资建议；完整免责声明见 --json 输出。")
+        return 0
 
     if args.command == "research":
         try:

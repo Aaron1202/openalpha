@@ -248,6 +248,7 @@ class BuiltinSkillIntegrationTests(unittest.TestCase):
                 "backtest_overfit",
                 "quantitative",
                 "trader_playbook",
+                "stock_screener",
             },
         )
 

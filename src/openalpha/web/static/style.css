@@ -527,3 +527,13 @@ pre.code::first-line { color: #8fd0a8; }
   .flow-step { margin-right: 0; }
   .flow-step::after { display: none; }
 }
+
+/* 三周期选股：因子明细折叠块 */
+.screen-detail { margin: 12px 0; border: 1px solid #e5eaf2; border-radius: 10px; background: #fff; overflow: hidden; }
+.screen-detail > summary { cursor: pointer; padding: 12px 16px; font-weight: 600; color: #24324a; list-style: none; }
+.screen-detail > summary::-webkit-details-marker { display: none; }
+.screen-detail > summary::before { content: '▸'; display: inline-block; margin-right: 8px; color: #8a97ab; }
+.screen-detail[open] > summary { border-bottom: 1px solid #eef2f7; background: #fafbfd; }
+.screen-detail[open] > summary::before { content: '▾'; }
+.screen-detail .table-wrap { border: 0; border-radius: 0; }
+.screen-detail > h3, .screen-detail > ul { margin-left: 16px; margin-right: 16px; }

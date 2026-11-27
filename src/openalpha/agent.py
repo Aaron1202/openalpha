@@ -12,7 +12,14 @@ from .models import Evidence, Report
 from .providers.base import DataUnavailable, MarketDataProvider
 from .providers.contract import validate_provider_quality
 from .registry import Registry
-from .tools import CalculatorTool, LocalNotesTool, MarketDataTool, QuantTool, TradingTool
+from .tools import (
+    CalculatorTool,
+    LocalNotesTool,
+    MarketDataTool,
+    QuantTool,
+    ScreenerTool,
+    TradingTool,
+)
 
 Synthesizer = Callable[[str, list[Evidence], list[str]], tuple[list[Any], list[str]]]
 
@@ -27,6 +34,7 @@ def create_default_registry(
     registry.register_tool(MarketDataTool(provider))
     registry.register_tool(QuantTool())
     registry.register_tool(TradingTool())
+    registry.register_tool(ScreenerTool())
     return registry
 
 

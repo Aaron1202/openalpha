@@ -115,13 +115,15 @@ var ICONS = {
   trading: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
   monitor: '<path d="M18 8.5a6 6 0 0 0-12 0c0 6.5-3 7.5-3 9.5h18c0-2-3-3-3-9.5"/><path d="M10 21h4"/>',
   broker: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h9m-3.5-3.5L16 12l-3.5 3.5"/>',
-  market: '<path d="M3 17l5-5 4 3 6-8"/><path d="M3 21h18"/>'
+  market: '<path d="M3 17l5-5 4 3 6-8"/><path d="M3 21h18"/>',
+  screener: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>'
 };
 
 var PAGES = {
   overview: ['工作台 / 总览', '总览', '研究、量化、交易纪律、监控、受控执行与反馈闭环，统一在一处。'],
   research: ['研究与数据 / 研究报告', '研究报告', '收集证据 → 综合 → 审计 → 输出，每条结论都带来源、时点与等级。'],
   quant: ['研究与数据 / 量化分析', '量化分析', '输入你自己的价格或收益序列，计算收益、风险与技术指标，不补造历史数据。'],
+  screener: ['研究与数据 / 三周期选股', '三周期选股', '超短线 / 短线 / 中长线三套因子体系，接真实日 K 做规则化排序，每个观测值都带出处。'],
   market: ['研究与数据 / 行情与组合', '行情与组合', '第三方实时行情只用于取价；持仓与现金保存在本地，不落盘外部价格。'],
   trading: ['交易与执行 / 交易员工作台', '交易员工作台', '把显式给出的条件转成计划、仓位、止损、体检、压力测试与复盘清单。'],
   monitor: ['交易与执行 / 监控告警', '监控告警', '14 类预警规则、冷却去重与 JSONL 告警台账，可单次扫描或 CLI 常驻。'],
@@ -155,6 +157,7 @@ function gotoTab(name) { activateTab(name); }
 var QUICK_LINKS = [
   { tab: 'research', title: '研究报告', desc: '证据链与发布审计', icon: 'research' },
   { tab: 'quant', title: '量化分析', desc: '收益 / 风险 / 技术指标', icon: 'quant' },
+  { tab: 'screener', title: '三周期选股', desc: '超短 / 短线 / 中长线', icon: 'screener' },
   { tab: 'trading', title: '交易员规则', desc: '七项纪律与检查清单', icon: 'trading' },
   { tab: 'monitor', title: '监控告警', desc: '14 类规则与告警台账', icon: 'monitor' },
   { tab: 'broker', title: '券商下单', desc: '风控预演与纸面撮合', icon: 'broker' },
@@ -288,6 +291,105 @@ function renderQuant(data) {
     try { chart = drawLine(JSON.parse($('quant-prices').value)); } catch (e) { chart = ''; }
   }
   if (chart) $('quant-result').insertAdjacentHTML('beforeend', chart);
+}
+
+var SCREENER_HORIZONS = [];
+var SCREENER_META = {};
+
+function renderScreenerHorizonInfo() {
+  var key = $('screener-horizon').value;
+  var horizon = null;
+  for (var i = 0; i < SCREENER_HORIZONS.length; i++) {
+    if (SCREENER_HORIZONS[i].key === key) horizon = SCREENER_HORIZONS[i];
+  }
+  if (!horizon) return;
+  var factorRows = (horizon.factors || []).map(function (factor) {
+    return '<tr><td>' + esc(factor.label) + '</td><td>' + fmt(factor.weight * 100, 0) + '%</td>' +
+      '<td>' + esc(factor.rule) + '</td></tr>';
+  }).join('');
+  setHTML('screener-horizons',
+    '<div class="grid two">' +
+      '<div><h3>周期口径</h3><table><tbody>' +
+      '<tr><td>持仓周期</td><td>' + esc(horizon.holding_period) + '</td></tr>' +
+      '<tr><td>最少日 K</td><td>' + esc(horizon.min_bars) + ' 条</td></tr>' +
+      '<tr><td>因子侧重</td><td>' + esc(horizon.focus) + '</td></tr>' +
+      '<tr><td>风险提示</td><td>' + esc(horizon.risk_note) + '</td></tr>' +
+      '</tbody></table></div>' +
+      '<div><h3>因子与权重（方法论默认值）</h3><table><thead><tr><th>因子</th><th>权重</th><th>评分口径</th></tr></thead><tbody>' +
+      factorRows + '</tbody></table></div>' +
+    '</div>' +
+    '<p class="hint">' + esc(SCREENER_META.methodology || '') + '</p>' +
+    '<p class="disclaimer-text">' + esc(SCREENER_META.disclaimer || '') + '</p>');
+  $('screener-hint').textContent = horizon.focus;
+}
+
+async function loadScreenerHorizons() {
+  try {
+    var data = await api('/api/screener/horizons');
+    SCREENER_HORIZONS = data.horizons || [];
+    SCREENER_META = data;
+    $('screener-horizon').innerHTML = SCREENER_HORIZONS.map(function (h) {
+      return '<option value="' + esc(h.key) + '">' + esc(h.label) + ' · ' + esc(h.holding_period) + '</option>';
+    }).join('');
+    renderScreenerHorizonInfo();
+  } catch (err) { showError('screener-horizons', err); }
+}
+
+function renderScreener(data) {
+  var candidates = data.candidates || [];
+  var gaps = data.gaps || [];
+  var html = '<div class="card"><h2>' + esc(data.label) + ' · 规则化选股结果</h2>';
+  html += '<p class="hint">' + esc(data.schema_version) + ' · 数据时点 ' + esc(data.as_of || '缺失') +
+    ' · 候选 ' + data.universe_size + ' 只 · 有效评分 ' + data.scored_count + ' 只 · 入选观察 ' + data.selected_count + ' 只</p>';
+  html += '<div class="grid cards">' +
+    '<div class="metric-card"><div class="metric-label">候选池</div><div class="metric-value">' + data.universe_size + '</div><div class="metric-detail">由调用方显式提供</div></div>' +
+    '<div class="metric-card"><div class="metric-label">有效评分</div><div class="metric-value">' + data.scored_count + '</div><div class="metric-detail">日 K 满足周期门槛</div></div>' +
+    '<div class="metric-card"><div class="metric-label">入选观察</div><div class="metric-value up">' + data.selected_count + '</div><div class="metric-detail">得分 ≥ ' + fmt(SCREENER_META.pass_score || 60, 0) + ' 且在前 ' + (data.top_n || 5) + ' 名</div></div>' +
+    '<div class="metric-card"><div class="metric-label">数据缺口</div><div class="metric-value">' + gaps.length + '</div><div class="metric-detail">缺失项不补造</div></div>' +
+    '</div>';
+  var sources = data.data_sources || [];
+  if (sources.length) {
+    html += '<p class="hint">数据源：' + sources.map(function (s) {
+      return esc(s.name) + '（' + esc(s.quality) + ' · ' + esc(s.used_for) + '）';
+    }).join('；') + '</p>';
+  }
+  html += '<p class="hint">下表展示全部有效评分标的，★ 为入选观察（达标且进入前 ' + (data.top_n || 5) + ' 名）；未标星者仅为规则排序参考。</p>';
+  html += '<table><thead><tr><th>排名</th><th>代码</th><th>总分</th><th>状态</th><th>置信度</th><th>主要命中理由</th></tr></thead><tbody>';
+  if (!candidates.length) html += '<tr><td colspan="6">没有可用候选，请查看数据缺口。</td></tr>';
+  candidates.forEach(function (c) {
+    var status = c.status === 'pass' ? '入选观察' : (c.status === 'watch' ? '观察' : '数据不足');
+    var cls = c.status === 'pass' ? 'up' : (c.status === 'insufficient_data' ? 'down' : '');
+    html += '<tr><td>' + (c.rank == null ? '—' : c.rank) + '</td><td>' + esc(c.symbol) + (c.selected ? ' ★' : '') + '</td>' +
+      '<td class="' + cls + '">' + (c.score == null ? '—' : fmt(c.score)) + '</td>' +
+      '<td><span class="tag ' + (c.status === 'pass' ? 'ok' : (c.status === 'insufficient_data' ? 'error' : 'warn')) + '">' + status + '</span></td>' +
+      '<td>' + esc(c.confidence) + '</td><td>' + esc((c.reasons || []).slice(0, 2).join('；')) + '</td></tr>';
+  });
+  html += '</tbody></table>';
+  html += '<h3>因子明细与证据链</h3>';
+  candidates.forEach(function (c) {
+    var factors = c.factors || [];
+    html += '<details class="screen-detail"><summary>' + esc(c.symbol) + ' · ' +
+      (c.score == null ? '数据不足' : fmt(c.score) + ' 分') + ' · ' + factors.length + ' 个因子（点开查看口径与出处）</summary>';
+    html += '<table><thead><tr><th>因子</th><th>观测值</th><th>得分</th><th>归一化权重</th><th>命中</th><th>评分口径</th><th>证据（来源 / 时点 / 等级）</th></tr></thead><tbody>';
+    if (!factors.length) html += '<tr><td colspan="7">无因子输出</td></tr>';
+    factors.forEach(function (f) {
+      var obs = (f.observations || []).map(function (o) {
+        return esc(o.label) + ' ' + fmt(o.value) + esc(o.unit || '') + '<br><span class="hint">' +
+          esc(o.source) + ' · ' + esc(o.as_of) + ' · ' + esc(o.quality) + '</span>';
+      }).join('<br>');
+      html += '<tr><td>' + esc(f.label) + '</td><td>' + esc(f.display) + '</td>' +
+        '<td class="' + (f.score != null && f.score >= 60 ? 'up' : '') + '">' + (f.score == null ? '—' : fmt(f.score)) + '</td>' +
+        '<td>' + fmt(f.weight * 100, 1) + '%</td>' +
+        '<td>' + (f.passed == null ? '<span class="tag warn">缺数据</span>' : (f.passed ? '<span class="tag ok">命中</span>' : '<span class="tag">未命中</span>')) + '</td>' +
+        '<td>' + esc(f.rule) + '</td><td>' + obs + '</td></tr>';
+    });
+    html += '</tbody></table>';
+    html += listBlock('该标的数据缺口', c.gaps);
+    html += '</details>';
+  });
+  html += listBlock('本轮数据缺口', gaps);
+  html += '<p class="disclaimer-text">' + esc(data.disclaimer) + '</p></div>';
+  setHTML('screener-result', html);
 }
 
 function renderTrading(data) {
@@ -562,7 +664,7 @@ async function loadOverview() {
     var counts = data.counts || {};
     var hs = data.health_summary || {};
     var cards = [
-      { label: '内置技能', value: counts.skills, icon: 'skills', detail: '默认不启用，按需开启', trend: '6 项' },
+      { label: '内置技能', value: counts.skills, icon: 'skills', detail: '默认不启用，按需开启', trend: (counts.skills || 0) + ' 项 / ' + (counts.horizons || 0) + ' 周期' },
       { label: '反馈条目', value: counts.feedback, icon: 'feedback', detail: '结构化台账 · 状态可流转', trend: 'JSONL' },
       { label: '本地组合', value: counts.portfolios, icon: 'portfolio', detail: '持仓与现金仅存本机', trend: '本地' },
       { label: '健康调用', value: (hs.ok || 0) + (hs.error || 0), icon: 'health',
@@ -739,6 +841,26 @@ function bindEvents() {
     } catch (err) { showError('quant-result', err); }
   });
 
+  $('screener-horizon').addEventListener('change', renderScreenerHorizonInfo);
+  $('screener-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    try {
+      var payload = {
+        symbols: $('screener-symbols').value,
+        horizon: $('screener-horizon').value,
+        limit: Number($('screener-limit').value || 5),
+        kline_limit: Number($('screener-kline-limit').value || 250),
+        use_quote: $('screener-use-quote').checked,
+        fundamentals: $('screener-fundamentals').value.trim() || null
+      };
+      setHTML('screener-result', loadingHTML('正在从真实行情源取日 K 并按周期规则评分…'));
+      var data = await api('/api/screener/run', { method: 'POST', body: JSON.stringify(payload) });
+      renderScreener(data);
+      toast('选股完成 · ' + data.scored_count + ' 只有效评分');
+      await loadHealth();
+    } catch (err) { showError('screener-result', err); }
+  });
+
   $('quote-form').addEventListener('submit', async function (event) {
     event.preventDefault();
     try {
@@ -893,6 +1015,7 @@ document.addEventListener('DOMContentLoaded', function () {
   var initial = (location.hash || '').replace('#', '');
   activateTab(PAGES[initial] ? initial : 'overview', false);
   loadOverview();
+  loadScreenerHorizons();
   loadTradingCapabilities();
   loadMonitorRules();
   loadAlerts();

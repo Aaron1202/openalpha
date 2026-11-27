@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .. import __version__, broker, monitor, trading
+from .. import __version__, broker, monitor, screener, trading
 from ..agent import ResearchAgent, create_default_registry
 from ..feedback import Feedback, FeedbackStore, render_issue, sync_issue
 from ..health import HealthTracker
@@ -139,6 +139,10 @@ class WebApp:
                 return 200, self._research(self._body(body))
             if route == "/api/quant" and method == "POST":
                 return 200, self._quant(self._body(body))
+            if route == "/api/screener/horizons" and method == "GET":
+                return 200, self._screener_horizons()
+            if route == "/api/screener/run" and method == "POST":
+                return 200, self._screener_run(self._body(body))
             if route == "/api/trading/capabilities" and method == "GET":
                 return 200, {
                     "items": [
@@ -218,7 +222,8 @@ class WebApp:
             "version": __version__,
             "capabilities": [
                 "带证据链的研究报告",
-                "六个内置分析技能",
+                "七个内置分析技能（含三周期选股）",
+                "超短线 / 短线 / 中长线三周期选股引擎",
                 "量化指标与技术指标",
                 "资深交易员规则（计划/仓位/止损/体检/压力/监控/复盘）",
                 "常驻监控告警（14 类规则 + 冷却去重 + 台账）",
@@ -230,6 +235,7 @@ class WebApp:
             ],
             "counts": {
                 "skills": len(self._skill_names()),
+                "horizons": len(screener.HORIZONS),
                 "feedback": len(self.feedback_store.list()),
                 "portfolios": len(self.portfolio_store.list()),
                 "alerts": len(self.alert_store.list()),
@@ -323,6 +329,89 @@ class WebApp:
             "quality": "unverified",
             "disclaimer": DISCLAIMER,
         }
+
+    # ---------- 三周期选股 ----------
+    def _screener_horizons(self) -> dict[str, Any]:
+        horizons = []
+        for key, spec in screener.HORIZONS.items():
+            horizons.append(
+                {
+                    "key": key,
+                    "label": spec["label"],
+                    "holding_period": spec["holding_period"],
+                    "min_bars": spec["min_bars"],
+                    "focus": spec["focus"],
+                    "risk_note": spec["risk_note"],
+                    "factors": [
+                        {
+                            "key": factor.key,
+                            "label": factor.label,
+                            "weight": factor.weight,
+                            "rule": factor.rule,
+                        }
+                        for factor in screener.FACTORS[key]
+                    ],
+                }
+            )
+        return {
+            "schema_version": "openalpha.screener/horizons-v1",
+            "horizons": horizons,
+            "methodology": screener.METHODOLOGY,
+            "pass_score": screener.PASS_SCORE,
+            "disclaimer": screener.SCREEN_DISCLAIMER,
+        }
+
+    def _screener_run(self, payload: dict[str, Any]) -> dict[str, Any]:
+        horizon = str(payload.get("horizon") or "short").strip()
+        if horizon not in screener.HORIZONS:
+            raise ValueError(
+                f"未知选股周期 {horizon!r}；可选：{', '.join(screener.HORIZON_ORDER)}"
+            )
+        use_quote = payload.get("use_quote", True)
+        if not isinstance(use_quote, bool):
+            raise ValueError("use_quote 必须是 true/false")
+        limit_raw = payload.get("limit", 5)
+        kline_raw = payload.get("kline_limit", 250)
+        limit = 5 if limit_raw is None else int(limit_raw)
+        kline_limit = 250 if kline_raw is None else int(kline_raw)
+        fundamentals = payload.get("fundamentals")
+        if isinstance(fundamentals, str) and fundamentals.strip():
+            fundamentals = json.loads(fundamentals)
+        if fundamentals is not None and not isinstance(fundamentals, dict):
+            raise ValueError("fundamentals 必须是以代码为键的 JSON 对象")
+
+        started = time.perf_counter()
+        candidates, gaps, sources = screener.collect(
+            payload.get("symbols"),
+            kline_provider=self.kline_provider,
+            quote_provider=self.quote_provider if use_quote else None,
+            kline_limit=kline_limit,
+            fundamentals=fundamentals,
+        )
+        outcome = screener.run_screen(
+            horizon, candidates, top_n=limit, data_sources=sources
+        )
+        outcome.gaps = gaps + outcome.gaps
+        elapsed = (time.perf_counter() - started) * 1000
+        self.health.record(
+            "screener_engine",
+            ok=True,
+            kind="tool",
+            detail=f"{horizon} 周期评分 {outcome.scored_count}/{outcome.universe_size} 只",
+            latency_ms=elapsed,
+        )
+        if candidates:
+            self.health.record(
+                "eastmoney_kline",
+                ok=True,
+                detail=f"选股取数成功 {len(candidates)} 只",
+                latency_ms=elapsed,
+            )
+        elif gaps:
+            self.health.record(
+                "eastmoney_kline", ok=False, detail=gaps[0], latency_ms=elapsed
+            )
+        return outcome.to_dict()
 
     @staticmethod
     def _trading_label(capability: str) -> str:

@@ -297,9 +297,10 @@ class WebAppTests(unittest.TestCase):
         status, payload = self.app.api("GET", "/api/overview")
         self.assertEqual(status, 200)
         labels = payload["capabilities"]
-        self.assertIn("六个内置分析技能", labels)
+        self.assertIn("七个内置分析技能（含三周期选股）", labels)
         self.assertTrue(any("真实行情价" in item for item in labels))
-        self.assertEqual(payload["counts"]["skills"], 6)
+        self.assertEqual(payload["counts"]["skills"], 7)
+        self.assertEqual(payload["counts"]["horizons"], 3)
         self.assertIn("不构成投资建议", payload["disclaimer"])
 
 
