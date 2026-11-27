@@ -1,0 +1,43 @@
+name: Sync feedback issues
+
+on:
+  issues:
+    types: [opened, edited, labeled, unlabeled, reopened]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: feedback-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: contains(github.event.issue.labels.*.name, 'feedback')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Save issue payload
+        env:
+          ISSUE_JSON: ${{ toJSON(github.event.issue) }}
+        run: printf '%s' "$ISSUE_JSON" > issue.json
+      - name: Sync to ledger
+        env:
+          OPENALPHA_FEEDBACK_FILE: data/feedback.jsonl
+        run: >-
+          PYTHONPATH=src python -m openalpha.cli feedback-sync
+          --issue-json issue.json --event "${{ github.event.action }}"
+      - name: Commit ledger changes
+        run: |
+          git config user.name "openalpha-bot"
+          git config user.email "openalpha-bot@users.noreply.github.com"
+          git add data/feedback.jsonl
+          if git diff --cached --quiet; then
+            echo "台账无变化，跳过提交"
+            exit 0
+          fi
+          git commit -m "chore: sync feedback issue #${{ github.event.issue.number }}"
+          git push
