@@ -45,6 +45,11 @@ python3 -m openalpha.cli research "估值" \
   --numbers '{"pe":{"price":10,"eps":0.5}}' --as-of 2026Q2 \
   --fiscal-year-end 12-31 --holidays 2026-10-01,2026-10-02 --strict-as-of --json
 
+# 启用内置技能（默认不启用，避免改变既有报告结构）
+python3 -m openalpha.cli research "技能分析" --skills all \
+  --numbers '{"dcf":{"cashflows":[100,120],"discount_rate":0.1},"financials":{"revenue":{"current":120,"previous":100}},"backtest":{"in_sample":{"sharpe":2},"out_of_sample":{"sharpe":0.8}}}' \
+  --as-of 2026Q2 --json
+
 # 记录一条社区反馈，并导出为 GitHub issue 正文
 python3 -m openalpha.cli feedback-add --kind correction \
   --content "PE 时点应标注为 2026Q2" --target "投研报告：按给定输入计算 PE"
@@ -68,6 +73,7 @@ src/openalpha/
   analysis/          # 综合器、冲突检测、发布前审计、Markdown/JSON 渲染
   tools/             # 计算器、本地笔记检索、行情工具
   providers/         # 数据源协议、来源等级契约（具体实现由社区贡献）
+  skills/            # 四个内置技能：估值、财报解读、辩论、回测审计
   feedback/          # 结构化反馈台账与 issue 导出
 scripts/             # 来源等级静态契约检查
 .github/             # issue 模板、PR 模板、CI
@@ -82,7 +88,7 @@ docs/                # 架构、插件指南、数据规范
 
 ## 路线图
 
-见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.3（P0 + P1 全部完成）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测和来源等级契约均已可用；行情 provider、评测数据集与回测框架等待社区共建。
+见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.4（P0 + P1 + 四项内置技能全部完成）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约，以及估值/财报解读/多角色辩论/回测过拟合审计四个内置技能均已可用；行情 provider、反馈 issue 自动同步与评测数据集等待社区共建。技能默认不启用，用 `--skills all` 或注册接口开启。
 
 ## 许可
 

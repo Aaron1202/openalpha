@@ -16,8 +16,8 @@
 - [x] 报告机器可读 provenance：`openalpha.report/v1` JSON，Evidence 带 id
 - [x] LLM 综合器插件：仅引用有效 Evidence ID，最终仍经 `audit()` 审计
 - [ ] 行情 provider，带交易时段与时间戳校验（属 P1）
-- [ ] 估值框架技能：PE/PB/DCF/PEG 的可复核输入模板（属 P1）
-- [ ] 财报解读技能：同比/环比、财年对齐检查（属 P1）
+- [x] 估值框架技能：DCF 折现计算、PE/PB/PEG/CAGR 可复核输入模板
+- [x] 财报解读技能：同比/环比计算、报告期与财年对齐核对
 
 ## v0.3 · 社区工作流
 
@@ -66,6 +66,13 @@
 **P2 · 让社区协作自动化**
 - GitHub Action 把反馈 issue 同步进 JSONL，并用状态标签驱动关闭
 - 数据集：社区标注的「错误结论 → 正确证据」对，用于回归与评测
-- 多角色辩论技能（看多/看空）与回测过拟合审计
+- [x] 多角色辩论技能（看多/看空）与回测过拟合审计（四项内置技能已全部落地）
+
+### 内置技能交付记录（2026-11-27）
+
+- `skills/` 新增四个内置技能：`valuation`（DCF 折现 + PE/PB/PEG/CAGR 输入模板）、`financial_statement`（同比/环比 + 财年口径）、`debate`（看多/看空，论点必须引用 Evidence ID）、`backtest_overfit`（样本外衰减、多重检验、样本长度、参数敏感性）。
+- 技能默认不启用：通过 `register_builtin_skills(registry, names)` 或 CLI `--skills` 显式选择；计算器忽略 `dcf` / `financials` / `backtest` / `debate` 输入段，不改变既有报告结构。
+- 所有技能只产出带来源、时点与显式等级的 Evidence；输入缺失写入数据缺口，不生成占位数字。
+- 测试由 60 项增至 86 项；静态契约检查与全技能 CLI 路径通过。
 
 > 想认领其中一项？直接在对应 issue 评论"认领"，或开一个 PR 草案。

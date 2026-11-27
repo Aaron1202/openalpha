@@ -7,6 +7,9 @@ from typing import Any
 
 from ..models import Evidence
 
+# 这些字段是内置技能的输入段，不是估值指标，计算器不应尝试计算
+NON_METRIC_SECTIONS = frozenset({"dcf", "financials", "backtest", "debate"})
+
 METRIC_LABEL = {
     "pe": "市盈率 PE",
     "pb": "市净率 PB",
@@ -82,6 +85,8 @@ class CalculatorTool:
     ) -> list[Evidence]:
         evidence: list[Evidence] = []
         for metric, values in metrics.items():
+            if metric in NON_METRIC_SECTIONS:
+                continue
             value, unit = _compute(metric, values)
             if not math.isfinite(value):
                 raise ValueError(f"{metric} 计算结果非有限数，请检查输入")

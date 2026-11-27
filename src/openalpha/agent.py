@@ -6,8 +6,8 @@ from typing import Any, Callable, Sequence
 
 from .analysis import audit, detect_conflicts, synthesize
 from .asof import try_parse_as_of
-from .calendar import TradingCalendar
-from .fiscal import FiscalCalendar
+from .calendar import CN_CALENDAR, TradingCalendar
+from .fiscal import CN_FISCAL, FiscalCalendar
 from .models import Evidence, Report
 from .providers.base import DataUnavailable, MarketDataProvider
 from .providers.contract import validate_provider_quality
@@ -91,12 +91,16 @@ class ResearchAgent:
             "numbers": numbers or {},
             "ticker": ticker,
             "as_of": as_of,
+            "gaps": [],
+            "fiscal_calendar": fiscal_calendar or CN_FISCAL,
+            "trading_calendar": trading_calendar or CN_CALENDAR,
         }
         for name, skill in self.registry.skills.items():
             try:
                 evidence.extend(skill.run(context))
             except Exception as exc:  # 单个技能失败不应毁掉整份报告
                 gaps.append(f"技能 {name} 执行失败：{exc}")
+        gaps.extend(context.get("gaps") or [])
 
         conflicts = detect_conflicts(evidence)
         findings, synth_gaps = self.synthesizer(question, evidence, gaps)

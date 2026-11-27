@@ -124,6 +124,46 @@ python3 -m openalpha.cli research "年报梳理" --provider cninfo --ticker 6005
 
 `report_type` 支持 `annual` / `semiannual` / `quarterly`；非 A 股代码或接口无数据时统一报数据缺口，不会补占位数字。
 
+## 四个内置技能
+
+技能默认不注册，避免改变既有报告的结论结构。按需启用：
+
+```python
+from openalpha.agent import ResearchAgent, create_default_registry
+from openalpha.skills import register_builtin_skills
+
+registry = create_default_registry()
+register_builtin_skills(registry, {"valuation", "financial_statement"})
+report = ResearchAgent(registry).run("估值", numbers={"dcf": {"cashflows": [100], "discount_rate": 0.1}}, as_of="2026Q2")
+```
+
+CLI 用 `--skills all` / `--skills valuation,debate` / `--skills none`（默认）选择。
+
+| 技能名 | 输入段 | 产出 |
+| --- | --- | --- |
+| `valuation` | `numbers["dcf"]`、`numbers["pe" / "pb" / "peg" / "cagr"]` | DCF 折现数值与估值输入模板复核；缺字段写缺口 |
+| `financial_statement` | `numbers["financials"]` 与 `as_of` | 同比/环比数值证据、财年边界与标签口径核对 |
+| `debate` | 已有证据，或 `numbers["debate"]` 自定义论点 | 看多/看空论点，逐条引用 Evidence ID |
+| `backtest_overfit` | `numbers["backtest"]` | 样本外衰减、多重检验、样本长度与参数敏感性提示 |
+
+自定义辩论论点格式：
+
+```python
+numbers = {
+    "debate": {
+        "bull": [{"statement": "毛利率改善", "evidence_ids": ["<证据id>"]}],
+        "bear": [{"statement": "时点为估算", "evidence_ids": ["<证据id>"]}],
+    }
+}
+```
+
+要点：
+
+- 技能只产出 `unverified` 等级的新证据，不把观点伪装成一手数据；
+- 输入缺失时通过 `context["gaps"]` 写入 `report.gaps`，不生成占位数字；
+- 自定义论点若引用不存在的 Evidence ID，整条论点被丢弃；
+- 计算器会忽略 `dcf` / `financials` / `backtest` / `debate` 输入段，不会把它们误当成估值指标。
+
 ## 使用 LLM 综合器
 
 `LLMSynthesizer` 接收任意「prompt 字符串 → 字符串」的 LLM callable，只允许引用已存在的 Evidence ID；无有效证据的结论会被丢弃，最终仍由 `audit()` 做发布前审计：

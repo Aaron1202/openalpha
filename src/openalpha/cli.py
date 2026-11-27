@@ -15,6 +15,7 @@ from .feedback import Feedback, FeedbackStore, render_issue
 from .feedback.schema import KINDS
 from .fiscal import FiscalCalendar
 from .providers import CNInfoAnnouncementProvider
+from .skills import builtin_skills, register_builtin_skills
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -51,6 +52,11 @@ def build_parser() -> argparse.ArgumentParser:
     research.add_argument("--page-size", type=int, default=10, help="公告返回条数")
     research.add_argument("--json", action="store_true", help="输出机器可读 provenance JSON")
     research.add_argument("--load-skills", action="store_true", help="加载 entry point 技能")
+    research.add_argument(
+        "--skills",
+        default="none",
+        help="内置技能（默认 none）：all / none / 逗号分隔的技能名（valuation,financial_statement,debate,backtest_overfit）",
+    )
 
     add = sub.add_parser("feedback-add", help="记录一条社区反馈")
     add.add_argument("--kind", choices=KINDS, required=True)
@@ -110,6 +116,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
 
         registry = create_default_registry(provider=provider, notes_root=args.notes_root)
+        selection = args.skills.strip()
+        if selection == "all":
+            wanted: set[str] | None = None
+        elif selection == "none":
+            wanted = set()
+        else:
+            wanted = {name.strip() for name in selection.split(",") if name.strip()}
+            available = {skill.name for skill in builtin_skills()}
+            unknown = wanted - available
+            if unknown:
+                print(
+                    f"输入错误：未知技能 {', '.join(sorted(unknown))}；"
+                    f"可选：{', '.join(sorted(available))}"
+                )
+                return 2
+        register_builtin_skills(registry, wanted)
         if args.load_skills:
             failures = registry.load_entry_point_skills()
             for failure in failures:
