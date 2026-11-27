@@ -8,115 +8,212 @@
   <script src="/static/app.js" defer></script>
 </head>
 <body>
-  <header class="topbar">
-    <div>
-      <h1>OpenAlpha · 金融一体化工作台</h1>
-      <p class="subtitle">研究 · 技能 · 量化 · 行情组合 · 数据健康 · 反馈闭环</p>
-    </div>
-    <div class="topbar-right">
-      <span class="badge" id="version-badge">v--</span>
-      <span class="badge badge-ghost">本地运行 · 数据不上传</span>
-    </div>
-  </header>
-
-  <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="overview" role="tab">总览</button>
-    <button class="tab" data-tab="research" role="tab">研究报告</button>
-    <button class="tab" data-tab="quant" role="tab">量化分析</button>
-    <button class="tab" data-tab="trading" role="tab">交易员工作台</button>
-    <button class="tab" data-tab="monitor" role="tab">监控告警</button>
-    <button class="tab" data-tab="broker" role="tab">券商下单</button>
-    <button class="tab" data-tab="market" role="tab">行情与组合</button>
-    <button class="tab" data-tab="health" role="tab">数据源健康</button>
-    <button class="tab" data-tab="feedback" role="tab">反馈闭环</button>
-  </nav>
-
-  <main>
-    <!-- 总览 -->
-    <section class="panel active" id="tab-overview">
-      <div class="grid cards" id="overview-cards"></div>
-      <div class="grid two">
-        <div class="card">
-          <h2>已具备能力</h2>
-          <ul id="overview-capabilities" class="plain-list"></ul>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 17.5 9 12l3.5 3L20 6"/><path d="M15 6h5v5"/>
+          </svg>
         </div>
-        <div class="card">
-          <h2>使用约定</h2>
-          <ol class="plain-list">
-            <li>所有数字必须带来源、时点、来源等级；缺失时输出数据缺口。</li>
-            <li>行情来自第三方公开接口，标注为“非一手来源/需核实原文”。</li>
-            <li>组合持仓由使用者显式录入，工作台不保存外部价格。</li>
-            <li>量化计算只用你提供的价格/收益序列，不编造历史数据。</li>
-          </ol>
+        <div>
+          <div class="brand-name">OpenAlpha</div>
+          <div class="brand-sub">金融一体化工作台</div>
         </div>
       </div>
-      <div class="card">
-        <h2>启动方式</h2>
-        <pre class="code">python3 -m openalpha.web.server --port 8765
-# 打开 http://127.0.0.1:8765</pre>
-      </div>
-    </section>
 
-    <!-- 研究 -->
-    <section class="panel" id="tab-research">
-      <div class="card">
-        <h2>生成带证据链的研究报告</h2>
-        <form id="research-form" class="form-grid">
-          <label class="wide">研究问题<input id="research-question" value="按给定输入计算估值指标" required></label>
-          <label>数据时点（as_of）<input id="research-as-of" placeholder="2026-11-27 / 2026Q2"></label>
-          <label>标的代码<input id="research-ticker" placeholder="600519"></label>
-          <label>数据源<select id="research-provider"><option value="none">不接入（仅输入）</option><option value="cninfo">巨潮资讯网公告</option></select></label>
-          <label>内置技能<select id="research-skills"><option value="none">不启用</option><option value="all">全部启用</option><option value="valuation">估值</option><option value="financial_statement">财报</option><option value="debate">多空辩论</option><option value="backtest_overfit">回测审计</option><option value="quantitative">量化</option></select></label>
-          <label>报告类型<select id="research-report-type"><option value="">全部公告</option><option value="annual">年报</option><option value="semiannual">半年报</option><option value="quarterly">季报</option></select></label>
-          <label>本地笔记关键词<input id="research-keywords" placeholder="逗号分隔，默认用问题检索"></label>
-          <label class="check"><input type="checkbox" id="research-strict"> 严格时点（非法时点直接报错）</label>
-          <label class="wide">数字输入（JSON，可留空）<textarea id="research-numbers" rows="4">{"pe":{"price":10,"eps":0.5}}</textarea></label>
-          <div class="wide actions"><button type="submit" class="primary">生成报告</button><span class="hint">无 provider 时不会补造行情数据</span></div>
-        </form>
-      </div>
-      <div id="research-result" class="result"></div>
-    </section>
+      <nav class="tabs" role="tablist">
+        <div class="nav-group">
+          <div class="nav-label">研究与数据</div>
+          <button class="tab active" data-tab="overview" role="tab">
+            <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>总览</span>
+          </button>
+          <button class="tab" data-tab="research" role="tab">
+            <svg viewBox="0 0 24 24"><path d="M6 2.5h8l4 4v15H6z"/><path d="M14 2.5v5h4"/><path d="M9 12h6M9 16h6"/></svg><span>研究报告</span>
+          </button>
+          <button class="tab" data-tab="quant" role="tab">
+            <svg viewBox="0 0 24 24"><path d="M3 20h18"/><path d="M4 16l5-5 3.5 2.5L20 6"/><path d="M16 6h4v4"/></svg><span>量化分析</span>
+          </button>
+          <button class="tab" data-tab="market" role="tab">
+            <svg viewBox="0 0 24 24"><path d="M12 3v9l7.8 4.5A9 9 0 1 1 12 3z"/><path d="M15 3.5A9 9 0 0 1 21 12h-6z"/></svg><span>行情与组合</span>
+          </button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">交易与执行</div>
+          <button class="tab" data-tab="trading" role="tab">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg><span>交易员工作台</span>
+          </button>
+          <button class="tab" data-tab="monitor" role="tab">
+            <svg viewBox="0 0 24 24"><path d="M18 8.5a6 6 0 0 0-12 0c0 6.5-3 7.5-3 9.5h18c0-2-3-3-3-9.5"/><path d="M10 21h4"/><path d="M12 2.5v2"/></svg><span>监控告警</span>
+          </button>
+          <button class="tab" data-tab="broker" role="tab">
+            <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h9m-3.5-3.5L16 12l-3.5 3.5"/></svg><span>券商下单</span>
+          </button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">系统与协作</div>
+          <button class="tab" data-tab="health" role="tab">
+            <svg viewBox="0 0 24 24"><path d="M2.5 12h4l2.2-5.5 3.1 11 2.4-6.5 1.6 3.5h5.7"/></svg><span>数据源健康</span>
+          </button>
+          <button class="tab" data-tab="feedback" role="tab">
+            <svg viewBox="0 0 24 24"><path d="M4 4.5h16v11H9l-5 4z"/><path d="M8 9h8M8 12.5h5"/></svg><span>反馈闭环</span>
+          </button>
+        </div>
+      </nav>
 
-    <!-- 量化 -->
-    <section class="panel" id="tab-quant">
-      <div class="card">
-        <h2>量化分析（只使用你提供的数据）</h2>
-        <form id="quant-form" class="form-grid">
-          <label class="wide">价格或收益序列（JSON 数组，二选一）<textarea id="quant-prices" rows="4">[100,110,99,108.9,120,132]</textarea></label>
-          <label>输入类型<select id="quant-input-type"><option value="prices">价格序列</option><option value="returns">收益序列</option></select></label>
-          <label>数据时点（as_of）<input id="quant-as-of" value="2026-11-27"></label>
-          <label>来源标注<input id="quant-source" value="调用方输入（未核实）"></label>
-          <label class="wide">指标（留空即全部可计算项）<div class="checks" id="quant-indicators"></div></label>
-          <label class="wide">参数（JSON）<textarea id="quant-params" rows="2">{"sma":{"period":5},"rsi":{"period":14}}</textarea></label>
-          <div class="wide actions"><button type="submit" class="primary">计算指标</button></div>
-        </form>
+      <div class="sidebar-foot">
+        <span class="sf-badge">证据链优先</span>
+        <p>每个数字都带来源、时点与等级<br>缺失即数据缺口，绝不补造</p>
       </div>
-      <div id="quant-result" class="result"></div>
-    </section>
+    </aside>
 
-    <!-- 交易员工作台 -->
-    <section class="panel" id="tab-trading">
-      <div class="card">
-        <h2>资深交易员规则引擎</h2>
-        <p class="hint">这里不预测行情，只把你显式给出的条件转成可执行的计划、仓位、纪律与检查清单。所有价位与阈值来自输入或方法论默认值，缺输入即输出缺口。</p>
-        <form id="trading-form" class="form-grid">
-          <label>能力<select id="trading-capability"></select></label>
-          <label>数据时点（as_of）<input id="trading-as-of" value="2026-11-27"></label>
-          <label class="wide">配置（JSON）<textarea id="trading-config" rows="10">{}</textarea></label>
-          <div class="wide actions"><button type="submit" class="primary">运行规则检查</button><span class="hint" id="trading-desc"></span></div>
-        </form>
-      </div>
-      <div id="trading-result" class="result"></div>
-    </section>
+    <div class="content">
+      <header class="topbar">
+        <div class="page-head">
+          <div class="page-eyebrow" id="page-eyebrow">工作台 / 总览</div>
+          <h1 class="page-title" id="page-title">总览</h1>
+          <p class="page-desc" id="page-desc">研究、量化、交易纪律、监控、受控执行与反馈闭环，统一在一处。</p>
+        </div>
+        <div class="topbar-right">
+          <span class="badge" id="version-badge">v--</span>
+          <span class="badge badge-ghost"><i class="live-dot"></i> 本地运行 · 数据不上传</span>
+        </div>
+      </header>
 
-    <!-- 监控告警 -->
-    <section class="panel" id="tab-monitor">
-      <div class="grid two">
-        <div class="card">
-          <h2>监控规则配置</h2>
-          <p class="hint">规则、阈值与成本价都由你显式定义。首次扫描公告只建立基线；同一规则在冷却期内不重复告警；缺数据时只写缺口，不猜测价格。</p>
-          <form id="monitor-form" class="form-grid">
-            <label class="wide">规则配置（JSON）<textarea id="monitor-rules" rows="13">{
+      <main>
+        <!-- 总览 -->
+        <section class="panel active" id="tab-overview">
+          <div class="hero">
+            <div class="hero-copy">
+              <div class="hero-eyebrow"><span class="pulse"></span> OPEN SOURCE · EVIDENCE FIRST</div>
+              <h2 class="hero-title">把每一项投资判断，都钉在证据链上</h2>
+              <p class="hero-sub">从取数、校验、分析到发布审计与反馈，全链路留痕。没有来源的数字只会变成数据缺口，不会被补造；所有结论都附带来源、时点与来源等级。</p>
+              <div class="hero-actions">
+                <button type="button" class="primary" data-goto="research">生成研究报告 →</button>
+                <button type="button" data-goto="quant">跑一次量化分析</button>
+              </div>
+            </div>
+            <div class="hero-visual">
+              <div class="glass">
+                <div class="glass-ico"><svg viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8 7.5 9.5 4.4-1.5 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></svg></div>
+                <div><b>不编造数据</b><span>无 provider 时只输出数据缺口</span></div>
+              </div>
+              <div class="glass">
+                <div class="glass-ico"><svg viewBox="0 0 24 24"><path d="M10 13a4.5 4.5 0 0 0 6.4.4l2.6-2.6a4.5 4.5 0 0 0-6.4-6.4L11.4 5.6"/><path d="M14 11a4.5 4.5 0 0 0-6.4-.4L5 13.2a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/></svg></div>
+                <div><b>来源可追溯</b><span>公告原文 / 时点 / 等级逐条记录</span></div>
+              </div>
+              <div class="glass">
+                <div class="glass-ico"><svg viewBox="0 0 24 24"><path d="M5 4h14v16l-3-2-2 2-2-2-2 2-2-2-3 2z"/><path d="M9 9h6M9 13h4"/></svg></div>
+                <div><b>全程可审计</b><span>预演、确认、撮合逐笔留痕</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid cards" id="overview-cards"></div>
+
+          <div class="grid two">
+            <div class="card">
+              <div class="card-head"><h2>已具备能力</h2><span class="section-kicker" id="cap-count"></span></div>
+              <div id="overview-capabilities" class="cap-list"></div>
+            </div>
+            <div class="card">
+              <h2>使用约定</h2>
+              <ol class="rule-list">
+                <li>所有数字必须带来源、时点、来源等级；缺失时输出数据缺口。</li>
+                <li>行情来自第三方公开接口，标注为“非一手来源 / 需核实原文”。</li>
+                <li>组合持仓由使用者显式录入，工作台不保存外部价格。</li>
+                <li>量化计算只用你提供的价格 / 收益序列，不编造历史数据。</li>
+                <li>下单默认纸面预演；真实资金委托需注入持牌券商官方客户端。</li>
+              </ol>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>数据链路</h2>
+            <div class="flow">
+              <div class="flow-step"><em>01 / INPUT</em><b>显式输入</b><span>价位、序列、规则与阈值由调用方提供</span></div>
+              <div class="flow-step"><em>02 / SOURCE</em><b>取数与定级</b><span>一手公告 / 第三方行情，标注来源等级与时点</span></div>
+              <div class="flow-step"><em>03 / CHECK</em><b>质量闸门</b><span>时点结构化、财年对齐、冲突检测、来源契约</span></div>
+              <div class="flow-step"><em>04 / ANALYZE</em><b>分析与技能</b><span>证据链综合、量化指标、交易员规则引擎</span></div>
+              <div class="flow-step"><em>05 / AUDIT</em><b>发布审计</b><span>免责声明、缺口与标记逐项复核</span></div>
+              <div class="flow-step"><em>06 / LOOP</em><b>反馈闭环</b><span>issue 同步入账，状态标签驱动流转</span></div>
+            </div>
+            <p class="hint">任何一步缺数据都不会用占位值补齐，而是写入 <code>gaps</code>；报告与界面固定附免责声明。</p>
+          </div>
+
+          <div class="card">
+            <h2>快速入口</h2>
+            <div class="quick-grid" id="overview-quick"></div>
+          </div>
+
+          <div class="card">
+            <h2>启动方式</h2>
+            <pre class="code">python3 -m openalpha.web.server --port 8765
+# 打开 http://127.0.0.1:8765
+# 可选：--live-price 启用真实行情价 · --allow-paper-submit 允许纸面提交</pre>
+          </div>
+        </section>
+
+        <!-- 研究 -->
+        <section class="panel" id="tab-research">
+          <div class="card">
+            <h2>生成带证据链的研究报告</h2>
+            <form id="research-form" class="form-grid">
+              <label class="wide">研究问题<input id="research-question" value="按给定输入计算估值指标" required></label>
+              <label>数据时点（as_of）<input id="research-as-of" placeholder="2026-11-27 / 2026Q2"></label>
+              <label>标的代码<input id="research-ticker" placeholder="600519"></label>
+              <label>数据源<select id="research-provider"><option value="none">不接入（仅输入）</option><option value="cninfo">巨潮资讯网公告</option></select></label>
+              <label>内置技能<select id="research-skills"><option value="none">不启用</option><option value="all">全部启用</option><option value="valuation">估值</option><option value="financial_statement">财报</option><option value="debate">多空辩论</option><option value="backtest_overfit">回测审计</option><option value="quantitative">量化</option><option value="trader_playbook">交易员规则</option></select></label>
+              <label>报告类型<select id="research-report-type"><option value="">全部公告</option><option value="annual">年报</option><option value="semiannual">半年报</option><option value="quarterly">季报</option></select></label>
+              <label>本地笔记关键词<input id="research-keywords" placeholder="逗号分隔，默认用问题检索"></label>
+              <label class="check"><input type="checkbox" id="research-strict"> 严格时点（非法时点直接报错）</label>
+              <label class="wide">数字输入（JSON，可留空）<textarea wrap="off" id="research-numbers" rows="4">{"pe":{"price":10,"eps":0.5}}</textarea></label>
+              <div class="wide actions"><button type="submit" class="primary">生成报告</button><span class="hint">无 provider 时不会补造行情数据</span></div>
+            </form>
+          </div>
+          <div id="research-result" class="result"></div>
+        </section>
+
+        <!-- 量化 -->
+        <section class="panel" id="tab-quant">
+          <div class="card">
+            <h2>量化分析（只使用你提供的数据）</h2>
+            <form id="quant-form" class="form-grid">
+              <label class="wide">价格或收益序列（JSON 数组，二选一）<textarea wrap="off" id="quant-prices" rows="4">[100,110,99,108.9,120,132]</textarea></label>
+              <label>输入类型<select id="quant-input-type"><option value="prices">价格序列</option><option value="returns">收益序列</option></select></label>
+              <label>数据时点（as_of）<input id="quant-as-of" value="2026-11-27"></label>
+              <label>来源标注<input id="quant-source" value="调用方输入（未核实）"></label>
+              <label class="wide">指标（留空即全部可计算项）<div class="checks" id="quant-indicators"></div></label>
+              <label class="wide">参数（JSON）<textarea wrap="off" id="quant-params" rows="2">{"sma":{"period":5},"rsi":{"period":14}}</textarea></label>
+              <div class="wide actions"><button type="submit" class="primary">计算指标</button></div>
+            </form>
+          </div>
+          <div id="quant-result" class="result"></div>
+        </section>
+
+        <!-- 交易员工作台 -->
+        <section class="panel" id="tab-trading">
+          <div class="card">
+            <h2>资深交易员规则引擎</h2>
+            <p class="hint">这里不预测行情，只把你显式给出的条件转成可执行的计划、仓位、纪律与检查清单。所有价位与阈值来自输入或方法论默认值，缺输入即输出缺口。</p>
+            <form id="trading-form" class="form-grid">
+              <label>能力<select id="trading-capability"></select></label>
+              <label>数据时点（as_of）<input id="trading-as-of" value="2026-11-27"></label>
+              <label class="wide">配置（JSON）<textarea wrap="off" id="trading-config" rows="10">{}</textarea></label>
+              <div class="wide actions"><button type="submit" class="primary">运行规则检查</button><span class="hint" id="trading-desc"></span></div>
+            </form>
+          </div>
+          <div id="trading-result" class="result"></div>
+        </section>
+
+        <!-- 监控告警 -->
+        <section class="panel" id="tab-monitor">
+          <div class="grid two">
+            <div class="card">
+              <h2>监控规则配置</h2>
+              <p class="hint">规则、阈值与成本价都由你显式定义。首次扫描公告只建立基线；同一规则在冷却期内不重复告警；缺数据时只写缺口，不猜测价格。</p>
+              <form id="monitor-form" class="form-grid">
+                <label class="wide">规则配置（JSON）<textarea wrap="off" id="monitor-rules" rows="13">{
   "scan_interval_seconds": 300,
   "rules": [
     {"id":"chg-600519","symbol":"600519","kind":"day_change","threshold":4,"level":"intraday","cooldown_minutes":30},
@@ -124,41 +221,41 @@
     {"id":"review-600519","symbol":"600519","kind":"daily_review","level":"daily","cooldown_minutes":1440}
   ]
 }</textarea></label>
-            <div class="wide actions">
-              <button type="submit" class="primary">保存配置</button>
-              <button type="button" id="monitor-save-scan">保存并扫描一次</button>
+                <div class="wide actions">
+                  <button type="submit" class="primary">保存配置</button>
+                  <button type="button" id="monitor-save-scan">保存并扫描一次</button>
+                </div>
+              </form>
+              <div id="monitor-config-result" class="result"></div>
+              <div id="monitor-scan-result" class="result"></div>
             </div>
-          </form>
-          <div id="monitor-config-result" class="result"></div>
-          <div id="monitor-scan-result" class="result"></div>
-        </div>
-        <div class="card">
-          <h2>14 类预警规则</h2>
-          <p class="hint">价格 / 涨跌幅批量取数；K 线指标逐只串行，建议同时开启 ≤ 20 只。</p>
-          <div id="monitor-rule-list" class="result"></div>
-        </div>
-      </div>
-      <div class="card">
-        <div class="section-head"><h2>告警台账</h2><button id="monitor-refresh">刷新</button></div>
-        <div id="monitor-alerts" class="result"></div>
-      </div>
-    </section>
+            <div class="card">
+              <h2>14 类预警规则</h2>
+              <p class="hint">价格 / 涨跌幅批量取数；K 线指标逐只串行，建议同时开启 ≤ 20 只。</p>
+              <div id="monitor-rule-list" class="result"></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="section-head"><h2>告警台账</h2><button id="monitor-refresh">刷新</button></div>
+            <div id="monitor-alerts" class="result"></div>
+          </div>
+        </section>
 
-    <!-- 券商下单 -->
-    <section class="panel" id="tab-broker">
-      <div class="card">
-        <h2>券商下单适配层</h2>
-        <p class="hint">网页端默认只做风控预演；如需纸面提交，启动时加 --allow-paper-submit 并输入确认短语。真实券商必须由调用方注入官方客户端，本工具不内置任何券商协议、地址或密钥。勾选「使用真实行情价」后，风控参考价取自东方财富公开接口（第三方，secondary，需核实原文），订单未填 price 时按最新价自动定价；取数只用于预演与纸面撮合，不发送任何真实资金委托。</p>
-        <div id="broker-config-info" class="result"></div>
-        <div class="section-head"><h2>真实行情取价</h2><button id="broker-live-refresh">取一次最新价</button></div>
-        <div id="broker-live-price" class="result"><div class="notice">点击「取一次最新价」查看当前最新价与证据链。</div></div>
-      </div>
-      <div class="grid two">
-        <div class="card">
-          <h2>登记交易计划</h2>
-          <form id="broker-plan-form" class="form-grid">
-            <label>计划 ID<input id="broker-plan-id" value="plan-1" required></label>
-            <label class="wide">交易计划配置（JSON）<textarea id="broker-plan-config" rows="9">{
+        <!-- 券商下单 -->
+        <section class="panel" id="tab-broker">
+          <div class="card">
+            <h2>券商下单适配层</h2>
+            <p class="hint">网页端默认只做风控预演；如需纸面提交，启动时加 --allow-paper-submit 并输入确认短语。真实券商必须由调用方注入官方客户端，本工具不内置任何券商协议、地址或密钥。勾选「使用真实行情价」后，风控参考价取自东方财富公开接口（第三方，secondary，需核实原文），订单未填 price 时按最新价自动定价；取数只用于预演与纸面撮合，不发送任何真实资金委托。</p>
+            <div id="broker-config-info" class="result"></div>
+            <div class="section-head"><h2>真实行情取价</h2><button id="broker-live-refresh">取一次最新价</button></div>
+            <div id="broker-live-price" class="result"><div class="notice">点击「取一次最新价」查看当前最新价与证据链。</div></div>
+          </div>
+          <div class="grid two">
+            <div class="card">
+              <h2>登记交易计划</h2>
+              <form id="broker-plan-form" class="form-grid">
+                <label>计划 ID<input id="broker-plan-id" value="plan-1" required></label>
+                <label class="wide">交易计划配置（JSON）<textarea wrap="off" id="broker-plan-config" rows="9">{
   "symbol": "600519",
   "entry": 1450,
   "stop": 1400,
@@ -171,14 +268,14 @@
   "stop_confirm": "收盘破位",
   "on_invalidation": "减半观察"
 }</textarea></label>
-            <div class="wide actions"><button type="submit">登记计划</button></div>
-          </form>
-          <div id="broker-plan-result" class="result"></div>
-        </div>
-        <div class="card">
-          <h2>订单与风控闸门</h2>
-          <form id="broker-order-form" class="form-grid">
-            <label class="wide">订单（JSON）<textarea id="broker-order" rows="6">{
+                <div class="wide actions"><button type="submit">登记计划</button></div>
+              </form>
+              <div id="broker-plan-result" class="result"></div>
+            </div>
+            <div class="card">
+              <h2>订单与风控闸门</h2>
+              <form id="broker-order-form" class="form-grid">
+                <label class="wide">订单（JSON）<textarea wrap="off" id="broker-order" rows="6">{
   "symbol": "600519",
   "side": "buy",
   "quantity": 100,
@@ -186,102 +283,109 @@
   "stop_price": 1400,
   "plan_id": "plan-1"
 }</textarea></label>
-            <label>确认短语<input id="broker-confirm" value="CONFIRM-PAPER"></label>
-            <label class="check"><input type="checkbox" id="broker-live-check"> 使用真实行情价校验 / 自动定价</label>
-            <label class="check"><input type="checkbox" id="broker-submit-check"> 提交（不勾选仅预演）</label>
-            <div class="wide actions"><button type="submit" class="primary">运行风控</button></div>
-          </form>
-          <div id="broker-order-result" class="result"></div>
-        </div>
-      </div>
-      <div class="card">
-        <div class="section-head"><h2>下单审计链</h2><button id="broker-audit-refresh">刷新</button></div>
-        <div id="broker-audit" class="result"></div>
-      </div>
-    </section>
+                <label>确认短语<input id="broker-confirm" value="CONFIRM-PAPER"></label>
+                <label class="check"><input type="checkbox" id="broker-live-check"> 使用真实行情价校验 / 自动定价</label>
+                <label class="check"><input type="checkbox" id="broker-submit-check"> 提交（不勾选仅预演）</label>
+                <div class="wide actions"><button type="submit" class="primary">运行风控</button></div>
+              </form>
+              <div id="broker-order-result" class="result"></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="section-head"><h2>下单审计链</h2><button id="broker-audit-refresh">刷新</button></div>
+            <div id="broker-audit" class="result"></div>
+          </div>
+        </section>
 
-    <!-- 行情与组合 -->
-    <section class="panel" id="tab-market">
-      <div class="grid two">
-        <div class="card">
-          <h2>实时行情</h2>
-          <form id="quote-form" class="inline-form">
-            <input id="quote-ticker" value="600519" placeholder="A 股代码，如 600519">
-            <button type="submit">查询</button>
-          </form>
-          <div id="quote-result" class="result"></div>
-        </div>
-        <div class="card">
-          <h2>新建组合</h2>
-          <form id="portfolio-form" class="form-grid">
-            <label>组合名称<input id="portfolio-name" placeholder="例如：核心仓" required></label>
-            <label>现金（¥）<input id="portfolio-cash" type="number" min="0" step="0.01" value="0"></label>
-            <div class="wide actions"><button type="submit" class="primary">创建</button></div>
-          </form>
-          <div id="portfolio-create-result" class="result"></div>
-        </div>
-      </div>
-      <div class="grid two">
-        <div class="card">
-          <h2>添加持仓</h2>
-          <form id="holding-form" class="form-grid">
-            <label class="wide">组合<select id="holding-portfolio"></select></label>
-            <label>代码<input id="holding-ticker" placeholder="600519" required></label>
-            <label>数量<input id="holding-quantity" type="number" min="0.0001" step="0.0001" required></label>
-            <label>成本价（¥）<input id="holding-cost" type="number" min="0" step="0.01" required></label>
-            <div class="wide actions"><button type="submit">添加 / 覆盖</button></div>
-          </form>
-          <div id="holding-result" class="result"></div>
-        </div>
-        <div class="card">
-          <h2>组合列表</h2>
-          <div id="portfolio-list" class="result"></div>
-        </div>
-      </div>
-      <div id="valuation-result" class="result"></div>
-    </section>
+        <!-- 行情与组合 -->
+        <section class="panel" id="tab-market">
+          <div class="grid two">
+            <div class="card">
+              <h2>实时行情</h2>
+              <form id="quote-form" class="inline-form">
+                <input id="quote-ticker" value="600519" placeholder="A 股代码，如 600519">
+                <button type="submit">查询</button>
+              </form>
+              <div id="quote-result" class="result"></div>
+            </div>
+            <div class="card">
+              <h2>新建组合</h2>
+              <form id="portfolio-form" class="form-grid">
+                <label>组合名称<input id="portfolio-name" placeholder="例如：核心仓" required></label>
+                <label>现金（¥）<input id="portfolio-cash" type="number" min="0" step="0.01" value="0"></label>
+                <div class="wide actions"><button type="submit" class="primary">创建</button></div>
+              </form>
+              <div id="portfolio-create-result" class="result"></div>
+            </div>
+          </div>
+          <div class="grid two">
+            <div class="card">
+              <h2>添加持仓</h2>
+              <form id="holding-form" class="form-grid">
+                <label class="wide">组合<select id="holding-portfolio"></select></label>
+                <label>代码<input id="holding-ticker" placeholder="600519" required></label>
+                <label>数量<input id="holding-quantity" type="number" min="0.0001" step="0.0001" required></label>
+                <label>成本价（¥）<input id="holding-cost" type="number" min="0" step="0.01" required></label>
+                <div class="wide actions"><button type="submit">添加 / 覆盖</button></div>
+              </form>
+              <div id="holding-result" class="result"></div>
+            </div>
+            <div class="card">
+              <h2>组合列表</h2>
+              <div id="portfolio-list" class="result"></div>
+            </div>
+          </div>
+          <div id="valuation-result" class="result"></div>
+        </section>
 
-    <!-- 健康 -->
-    <section class="panel" id="tab-health">
-      <div class="card">
-        <div class="section-head"><h2>数据源 / 能力健康度</h2><button id="health-refresh">刷新</button></div>
-        <p class="hint">状态来自本进程最近的真实调用；重启后重置为未调用。失败原因会在此显示，不会被静默吞掉。</p>
-        <div id="health-table" class="result"></div>
-      </div>
-    </section>
+        <!-- 健康 -->
+        <section class="panel" id="tab-health">
+          <div class="card">
+            <div class="section-head"><h2>数据源 / 能力健康度</h2><button id="health-refresh">刷新</button></div>
+            <p class="hint">状态来自本进程最近的真实调用；重启后重置为未调用。失败原因会在此显示，不会被静默吞掉。</p>
+            <div id="health-table" class="result"></div>
+          </div>
+        </section>
 
-    <!-- 反馈 -->
-    <section class="panel" id="tab-feedback">
-      <div class="grid two">
-        <div class="card">
-          <h2>记录反馈</h2>
-          <form id="feedback-form" class="form-grid">
-            <label>类型<select id="feedback-kind"><option value="correction">数据纠正</option><option value="addition">能力补充</option><option value="data-source">数据源</option><option value="bug">缺陷</option><option value="question">问题</option></select></label>
-            <label>提交者<input id="feedback-reporter" value="anonymous"></label>
-            <label class="wide">关联对象<input id="feedback-target" placeholder="报告 / 指标 / 文件"></label>
-            <label class="wide">内容<textarea id="feedback-content" rows="3" required></textarea></label>
-            <div class="wide actions"><button type="submit" class="primary">入账</button></div>
-          </form>
-          <div id="feedback-add-result" class="result"></div>
-        </div>
-        <div class="card">
-          <h2>Issue 同步（本地验证）</h2>
-          <form id="sync-form" class="form-grid">
-            <label>事件<select id="sync-event"><option value="opened">opened</option><option value="edited">edited</option><option value="labeled">labeled</option><option value="reopened">reopened</option></select></label>
-            <label class="wide">GitHub issue JSON<textarea id="sync-issue" rows="9" placeholder='{"number":1,"labels":[{"name":"feedback"},{"name":"status:triaged"}],"title":"[correction] 社区反馈","body":"## 反馈内容\nPE 时点应标注为 2026Q2","user":{"login":"community"}}'></textarea></label>
-            <div class="wide actions"><button type="submit">同步入账</button></div>
-          </form>
-          <div id="sync-result" class="result"></div>
-        </div>
-      </div>
-      <div class="card">
-        <div class="section-head"><h2>反馈台账</h2><button id="feedback-refresh">刷新</button></div>
-        <div id="feedback-list" class="result"></div>
-      </div>
-      <div id="issue-body-result" class="result"></div>
-    </section>
-  </main>
+        <!-- 反馈 -->
+        <section class="panel" id="tab-feedback">
+          <div class="grid two">
+            <div class="card">
+              <h2>记录反馈</h2>
+              <form id="feedback-form" class="form-grid">
+                <label>类型<select id="feedback-kind"><option value="correction">数据纠正</option><option value="addition">能力补充</option><option value="data-source">数据源</option><option value="bug">缺陷</option><option value="question">问题</option></select></label>
+                <label>提交者<input id="feedback-reporter" value="anonymous"></label>
+                <label class="wide">关联对象<input id="feedback-target" placeholder="报告 / 指标 / 文件"></label>
+                <label class="wide">内容<textarea wrap="off" id="feedback-content" rows="3" required></textarea></label>
+                <div class="wide actions"><button type="submit" class="primary">入账</button></div>
+              </form>
+              <div id="feedback-add-result" class="result"></div>
+            </div>
+            <div class="card">
+              <h2>Issue 同步（本地验证）</h2>
+              <form id="sync-form" class="form-grid">
+                <label>事件<select id="sync-event"><option value="opened">opened</option><option value="edited">edited</option><option value="labeled">labeled</option><option value="reopened">reopened</option></select></label>
+                <label class="wide">GitHub issue JSON<textarea wrap="off" id="sync-issue" rows="9" placeholder='{"number":1,"labels":[{"name":"feedback"},{"name":"status:triaged"}],"title":"[correction] 社区反馈","body":"## 反馈内容\nPE 时点应标注为 2026Q2","user":{"login":"community"}}'></textarea></label>
+                <div class="wide actions"><button type="submit">同步入账</button></div>
+              </form>
+              <div id="sync-result" class="result"></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="section-head"><h2>反馈台账</h2><button id="feedback-refresh">刷新</button></div>
+            <div id="feedback-list" class="result"></div>
+          </div>
+          <div id="issue-body-result" class="result"></div>
+        </section>
+      </main>
 
-  <footer class="disclaimer" id="global-disclaimer"></footer>
+      <footer class="disclaimer">
+        <span class="risk-icon" aria-hidden="true">!</span>
+        <p><strong>风险提示</strong> · <span id="global-disclaimer"></span></p>
+      </footer>
+    </div>
+  </div>
+
+  <div id="toast-host" class="toast-host" aria-live="polite"></div>
 </body>
 </html>

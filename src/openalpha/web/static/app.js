@@ -69,12 +69,99 @@ function fmt(value, digits) {
   return value.toFixed(digits == null ? 2 : digits);
 }
 
-function setHTML(id, html) { $(id).innerHTML = html; }
+function setHTML(id, html) {
+  // 统一为表格套一层可横向滚动容器，窄屏不撑破布局
+  var wrapped = String(html)
+    .replace(/<table(?=[\s>])/g, '<div class="table-wrap"><table')
+    .replace(/<\/table>/g, '</table></div>');
+  $(id).innerHTML = wrapped;
+}
 
 function showError(id, err) {
   var msg = err && err.message ? err.message : String(err);
   setHTML(id, '<div class="error">' + esc(msg) + '</div>');
 }
+
+function loadingHTML(text) {
+  return '<div class="loading"><span class="spinner"></span>' + esc(text) + '</div>';
+}
+
+function toast(message, kind) {
+  var host = $('toast-host');
+  if (!host) return;
+  var el = document.createElement('div');
+  el.className = 'toast ' + (kind === 'err' ? 'err' : 'ok');
+  el.textContent = message;
+  host.appendChild(el);
+  setTimeout(function () {
+    el.style.transition = 'opacity .25s ease, transform .25s ease';
+    el.style.opacity = '0';
+    el.style.transform = 'translateX(16px)';
+    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 260);
+  }, 3200);
+}
+
+function svgIcon(path) {
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + path + '</svg>';
+}
+
+var ICONS = {
+  skills: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  feedback: '<path d="M4 4.5h16v11H9l-5 4z"/><path d="M8 9h8M8 12.5h5"/>',
+  portfolio: '<path d="M12 3v9l7.8 4.5A9 9 0 1 1 12 3z"/><path d="M15 3.5A9 9 0 0 1 21 12h-6z"/>',
+  health: '<path d="M2.5 12h4l2.2-5.5 3.1 11 2.4-6.5 1.6 3.5h5.7"/>',
+  research: '<path d="M6 2.5h8l4 4v15H6z"/><path d="M14 2.5v5h4"/><path d="M9 12h6M9 16h6"/>',
+  quant: '<path d="M3 20h18"/><path d="M4 16l5-5 3.5 2.5L20 6"/><path d="M16 6h4v4"/>',
+  trading: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
+  monitor: '<path d="M18 8.5a6 6 0 0 0-12 0c0 6.5-3 7.5-3 9.5h18c0-2-3-3-3-9.5"/><path d="M10 21h4"/>',
+  broker: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h9m-3.5-3.5L16 12l-3.5 3.5"/>',
+  market: '<path d="M3 17l5-5 4 3 6-8"/><path d="M3 21h18"/>'
+};
+
+var PAGES = {
+  overview: ['工作台 / 总览', '总览', '研究、量化、交易纪律、监控、受控执行与反馈闭环，统一在一处。'],
+  research: ['研究与数据 / 研究报告', '研究报告', '收集证据 → 综合 → 审计 → 输出，每条结论都带来源、时点与等级。'],
+  quant: ['研究与数据 / 量化分析', '量化分析', '输入你自己的价格或收益序列，计算收益、风险与技术指标，不补造历史数据。'],
+  market: ['研究与数据 / 行情与组合', '行情与组合', '第三方实时行情只用于取价；持仓与现金保存在本地，不落盘外部价格。'],
+  trading: ['交易与执行 / 交易员工作台', '交易员工作台', '把显式给出的条件转成计划、仓位、止损、体检、压力测试与复盘清单。'],
+  monitor: ['交易与执行 / 监控告警', '监控告警', '14 类预警规则、冷却去重与 JSONL 告警台账，可单次扫描或 CLI 常驻。'],
+  broker: ['交易与执行 / 券商下单', '券商下单', '预演 → 显式确认 → 适配器三段风控；默认纸面撮合，不发送真实资金委托。'],
+  health: ['系统与协作 / 数据源健康', '数据源健康', '记录本进程最近一次真实调用的状态、耗时与失败原因，重启后重置。'],
+  feedback: ['系统与协作 / 反馈闭环', '反馈闭环', '结构化反馈台账、issue 正文导出与状态标签同步，供社区共建。']
+};
+
+function activateTab(name, writeHash) {
+  if (!PAGES[name]) name = 'overview';
+  var btn = document.querySelector('.tab[data-tab="' + name + '"]');
+  var panel = $('tab-' + name);
+  if (!btn || !panel) return;
+  Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) { t.classList.remove('active'); });
+  Array.prototype.forEach.call(document.querySelectorAll('.panel'), function (p) { p.classList.remove('active'); });
+  btn.classList.add('active');
+  panel.classList.add('active');
+  var meta = PAGES[name];
+  $('page-eyebrow').textContent = meta[0];
+  $('page-title').textContent = meta[1];
+  $('page-desc').textContent = meta[2];
+  document.title = meta[1] + ' · OpenAlpha 金融一体化工作台';
+  if (writeHash !== false) {
+    try { history.replaceState(null, '', '#' + name); } catch (e) { /* 忽略受限环境 */ }
+  }
+  if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function gotoTab(name) { activateTab(name); }
+
+var QUICK_LINKS = [
+  { tab: 'research', title: '研究报告', desc: '证据链与发布审计', icon: 'research' },
+  { tab: 'quant', title: '量化分析', desc: '收益 / 风险 / 技术指标', icon: 'quant' },
+  { tab: 'trading', title: '交易员规则', desc: '七项纪律与检查清单', icon: 'trading' },
+  { tab: 'monitor', title: '监控告警', desc: '14 类规则与告警台账', icon: 'monitor' },
+  { tab: 'broker', title: '券商下单', desc: '风控预演与纸面撮合', icon: 'broker' },
+  { tab: 'market', title: '行情与组合', desc: '实时取价与本地持仓', icon: 'market' },
+  { tab: 'health', title: '数据源健康', desc: '调用状态与失败原因', icon: 'health' },
+  { tab: 'feedback', title: '反馈闭环', desc: '台账与 issue 同步', icon: 'feedback' }
+];
 
 async function api(path, options) {
   var opts = options || {};
@@ -128,19 +215,50 @@ function drawLine(values) {
   if (!Array.isArray(values) || values.length < 2) return '';
   var nums = values.map(Number).filter(function (n) { return Number.isFinite(n); });
   if (nums.length < 2) return '';
-  var width = 680, height = 220, pad = 28;
+
+  var width = 680, height = 248;
+  var padL = 52, padR = 22, padT = 34, padB = 32;
   var min = Math.min.apply(null, nums), max = Math.max.apply(null, nums);
-  var span = max - min || 1;
-  var points = nums.map(function (value, index) {
-    var x = pad + index * (width - 2 * pad) / (nums.length - 1);
-    var y = height - pad - (value - min) / span * (height - 2 * pad);
-    return x.toFixed(1) + ',' + y.toFixed(1);
+  var raw = max - min || Math.max(Math.abs(max) * 0.1, 1);
+  var lo = min - raw * 0.14, hi = max + raw * 0.14, span = hi - lo;
+  var rising = nums[nums.length - 1] >= nums[0];
+  var color = rising ? '#d62b2b' : '#0c9a60'; // 红涨绿跌
+  var xAt = function (i) { return padL + i * (width - padL - padR) / (nums.length - 1); };
+  var yAt = function (v) { return height - padB - (v - lo) / span * (height - padT - padB); };
+
+  var path = nums.map(function (v, i) {
+    return (i ? 'L' : 'M') + xAt(i).toFixed(1) + ' ' + yAt(v).toFixed(1);
   }).join(' ');
-  var base = height - pad;
-  return '<div class="chart-box"><svg viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="价格序列折线图">' +
-    '<line x1="' + pad + '" y1="' + base + '" x2="' + (width - pad) + '" y2="' + base + '" stroke="#e3e6ec"/>' +
-    '<polyline fill="none" stroke="#1f4e79" stroke-width="2" points="' + points + '"/>' +
-    '<text x="' + pad + '" y="18" fill="#6b7280" font-size="11">输入序列走势（' + nums.length + ' 个点）</text>' +
+  var base = height - padB;
+  var area = path + ' L' + xAt(nums.length - 1).toFixed(1) + ' ' + base +
+    ' L' + xAt(0).toFixed(1) + ' ' + base + ' Z';
+
+  var grid = '';
+  for (var g = 0; g <= 4; g++) {
+    var gv = lo + span * g / 4;
+    var gy = yAt(gv).toFixed(1);
+    grid += '<line x1="' + padL + '" y1="' + gy + '" x2="' + (width - padR) + '" y2="' + gy +
+      '" stroke="#eef2f7" stroke-width="1" stroke-dasharray="3 4"/>' +
+      '<text x="' + (padL - 8) + '" y="' + (Number(gy) + 3.5).toFixed(1) +
+      '" text-anchor="end" fill="#9aa7b8" font-size="10">' + fmt(gv, 2) + '</text>';
+  }
+
+  var lastX = xAt(nums.length - 1).toFixed(1), lastY = yAt(nums[nums.length - 1]).toFixed(1);
+  var firstX = xAt(0).toFixed(1), firstY = yAt(nums[0]).toFixed(1);
+  return '<div class="chart-box"><svg viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="输入价格序列走势图">' +
+    '<defs><linearGradient id="oaChartGrad" x1="0" y1="0" x2="0" y2="1">' +
+    '<stop offset="0%" stop-color="' + color + '" stop-opacity="0.26"/>' +
+    '<stop offset="100%" stop-color="' + color + '" stop-opacity="0.01"/>' +
+    '</linearGradient></defs>' +
+    '<text x="' + padL + '" y="18" fill="#718096" font-size="11">输入序列走势 · ' + nums.length +
+    ' 个点 · 首 ' + fmt(nums[0]) + ' → 末 ' + fmt(nums[nums.length - 1]) + '</text>' +
+    grid +
+    '<line x1="' + padL + '" y1="' + base + '" x2="' + (width - padR) + '" y2="' + base + '" stroke="#dfe6ef"/>' +
+    '<path d="' + area + '" fill="url(#oaChartGrad)"/>' +
+    '<path d="' + path + '" fill="none" stroke="' + color + '" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>' +
+    '<circle cx="' + firstX + '" cy="' + firstY + '" r="3.2" fill="#fff" stroke="' + color + '" stroke-width="2"/>' +
+    '<circle cx="' + lastX + '" cy="' + lastY + '" r="4.2" fill="' + color + '" stroke="#fff" stroke-width="2"/>' +
+    '<text x="' + (width - padR) + '" y="' + (base + 20) + '" text-anchor="end" fill="#9aa7b8" font-size="10">序列序号 →</text>' +
     '</svg></div>';
 }
 
@@ -308,18 +426,28 @@ function renderAudit(data) {
 
 function renderQuote(data) {
   if (!data.quote) {
-    setHTML('quote-result', '<div class="notice">未取得行情：' +
-      esc((data.gaps || []).join('；')) + '</div>');
+    setHTML('quote-result', '<div class="error">未取得行情：' +
+      esc((data.gaps || []).join('；') || '数据源无返回，不展示缓存价或占位价') + '</div>');
     return;
   }
   var quote = data.quote;
   var change = quote.change_percent;
-  var cls = change == null ? '' : (change > 0 ? 'up' : (change < 0 ? 'down' : ''));
-  var changeText = change == null ? '' : '<div class="' + cls + '">' + fmt(change * 100) + '%</div>';
-  setHTML('quote-result', '<div class="card"><div class="price-big ' + cls + '">¥ ' + fmt(quote.price) + '</div>' +
-    changeText + '<p class="hint">' + esc(quote.citation) + '</p>' +
-    '<p class="hint">' + esc(quote.source) + ' · ' + esc(quote.observed_at || quote.as_of) + '</p>' +
-    '<p class="disclaimer-text">' + esc(data.disclaimer) + '</p></div>');
+  var rising = change != null && change > 0;
+  var falling = change != null && change < 0;
+  var cls = rising ? 'up' : (falling ? 'down' : '');
+  var badge = change == null ? '' :
+    '<span class="quote-change ' + (rising ? 'q-up' : (falling ? 'q-down' : 'q-flat')) + '">' +
+    (change > 0 ? '+' : '') + fmt(change * 100) + '%</span>';
+  setHTML('quote-result',
+    '<div class="quote-panel">' +
+      '<div class="quote-top"><div><div class="quote-label">最新价 · CNY</div>' +
+      '<div class="price-big ' + cls + '">¥ ' + fmt(quote.price) + '</div></div>' + badge + '</div>' +
+      '<div class="quote-meta"><span class="tag">' + esc(quote.quality || 'secondary') + '</span>' +
+      '<span class="tag warn">需核实原文</span><span class="hint">' + esc(quote.source) + '</span></div>' +
+      '<p class="hint">' + esc(quote.citation || '') + '</p>' +
+      '<p class="hint">时点 ' + esc(quote.as_of || '—') + ' · 抓取 ' + esc(quote.observed_at || '—') + '</p>' +
+      '<p class="disclaimer-text">' + esc(data.disclaimer) + '</p>' +
+    '</div>');
 }
 
 function renderPortfolios(items) {
@@ -431,16 +559,31 @@ async function loadOverview() {
     var data = await api('/api/overview');
     $('version-badge').textContent = 'v' + data.version;
     $('global-disclaimer').textContent = data.disclaimer;
+    var counts = data.counts || {};
+    var hs = data.health_summary || {};
     var cards = [
-      ['内置技能', data.counts.skills], ['反馈条目', data.counts.feedback],
-      ['本地组合', data.counts.portfolios], ['健康调用', data.health_summary.ok + data.health_summary.error]
+      { label: '内置技能', value: counts.skills, icon: 'skills', detail: '默认不启用，按需开启', trend: '6 项' },
+      { label: '反馈条目', value: counts.feedback, icon: 'feedback', detail: '结构化台账 · 状态可流转', trend: 'JSONL' },
+      { label: '本地组合', value: counts.portfolios, icon: 'portfolio', detail: '持仓与现金仅存本机', trend: '本地' },
+      { label: '健康调用', value: (hs.ok || 0) + (hs.error || 0), icon: 'health',
+        detail: '正常 ' + (hs.ok || 0) + ' · 异常 ' + (hs.error || 0), trend: '本次运行' }
     ];
     setHTML('overview-cards', cards.map(function (card) {
-      return '<div class="metric-card"><div class="metric-label">' + esc(card[0]) +
-        '</div><div class="metric-value">' + esc(card[1]) + '</div></div>';
+      return '<div class="metric-card"><div class="metric-label"><span class="kpi-ico">' +
+        svgIcon(ICONS[card.icon]) + '</span>' + esc(card.label) + '</div>' +
+        '<div class="metric-value">' + esc(card.value == null ? '—' : card.value) + '</div>' +
+        '<div class="metric-detail">' + esc(card.detail) + '</div>' +
+        '<span class="kpi-trend">' + esc(card.trend) + '</span></div>';
     }).join(''));
-    setHTML('overview-capabilities', data.capabilities.map(function (cap) {
-      return '<li>' + esc(cap) + '</li>';
+    var caps = data.capabilities || [];
+    $('cap-count').textContent = caps.length + ' 项已就绪';
+    setHTML('overview-capabilities', caps.length
+      ? caps.map(function (cap) { return '<span class="cap-chip">' + esc(cap) + '</span>'; }).join('')
+      : '<div class="empty-state">暂无能力数据</div>');
+    setHTML('overview-quick', QUICK_LINKS.map(function (link) {
+      return '<button type="button" class="quick-card" data-goto="' + esc(link.tab) + '">' +
+        '<span class="qc-ico">' + svgIcon(ICONS[link.icon]) + '</span>' +
+        '<b>' + esc(link.title) + '</b><span>' + esc(link.desc) + '</span><i>进入 →</i></button>';
     }).join(''));
   } catch (err) { showError('overview-cards', err); }
 }
@@ -478,7 +621,7 @@ async function loadBrokerLivePrice() {
   try { symbol = (JSON.parse($('broker-order').value) || {}).symbol || ''; }
   catch (e) { symbol = ''; }
   try {
-    setHTML('broker-live-price', '<div class="notice">正在从真实行情源取价…</div>');
+    setHTML('broker-live-price', loadingHTML('正在从真实行情源取价…'));
     var data = await api('/api/broker/live-price?symbol=' + encodeURIComponent(symbol || '600519'));
     var live = data.live_price || {};
     setHTML('broker-live-price', '<div class="notice">最新价 <strong>' + esc(live.price) +
@@ -502,10 +645,12 @@ async function saveMonitorConfig(scanAfter) {
       method: 'POST', body: JSON.stringify(config)
     });
     setHTML('monitor-config-result', '<div class="notice">已保存 ' + saved.count + ' 条规则，间隔 ' + saved.interval + ' 秒。</div>');
+    toast('已保存 ' + saved.count + ' 条监控规则');
     if (scanAfter) {
-      setHTML('monitor-scan-result', '<div class="notice">正在扫描…</div>');
+      setHTML('monitor-scan-result', loadingHTML('正在扫描真实行情与规则…'));
       var result = await api('/api/monitor/scan', { method: 'POST', body: JSON.stringify({ config: config }) });
       renderScan(result);
+      toast((result.alerts || []).length ? '扫描完成 · ' + result.alerts.length + ' 条告警' : '扫描完成 · 本轮无告警');
       await loadAlerts();
     }
   } catch (err) { showError('monitor-config-result', err); }
@@ -524,8 +669,9 @@ async function loadPortfolios() {
 
 async function loadValuation(id) {
   try {
-    setHTML('valuation-result', '<div class="notice">正在取价估值…</div>');
+    setHTML('valuation-result', loadingHTML('正在取价估值…'));
     renderValuation(await api('/api/portfolios/' + encodeURIComponent(id) + '/valuation'));
+    toast('组合估值完成');
     await loadHealth();
   } catch (err) { showError('valuation-result', err); }
 }
@@ -539,16 +685,13 @@ async function loadFeedback() {
 
 function bindEvents() {
   Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (btn) {
-    btn.addEventListener('click', function () {
-      Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
-        tab.classList.remove('active');
-      });
-      Array.prototype.forEach.call(document.querySelectorAll('.panel'), function (panel) {
-        panel.classList.remove('active');
-      });
-      btn.classList.add('active');
-      $('tab-' + btn.getAttribute('data-tab')).classList.add('active');
-    });
+    btn.addEventListener('click', function () { activateTab(btn.getAttribute('data-tab')); });
+  });
+
+  // 快速入口 / Hero 按钮：事件委托，覆盖动态生成的内容
+  document.addEventListener('click', function (event) {
+    var el = event.target && event.target.closest ? event.target.closest('[data-goto]') : null;
+    if (el) gotoTab(el.getAttribute('data-goto'));
   });
 
   setHTML('quant-indicators', METRICS.map(function (name) {
@@ -558,7 +701,7 @@ function bindEvents() {
   $('research-form').addEventListener('submit', async function (event) {
     event.preventDefault();
     try {
-      setHTML('research-result', '<div class="notice">正在生成报告…</div>');
+      setHTML('research-result', loadingHTML('正在收集证据并生成报告…'));
       var payload = {
         question: $('research-question').value,
         as_of: $('research-as-of').value || null,
@@ -571,6 +714,7 @@ function bindEvents() {
         numbers: $('research-numbers').value.trim() || null
       };
       renderReport(await api('/api/research', { method: 'POST', body: JSON.stringify(payload) }));
+      toast('研究报告已生成 · 证据链已附');
       await loadHealth();
     } catch (err) { showError('research-result', err); }
   });
@@ -589,15 +733,16 @@ function bindEvents() {
         params: JSON.parse($('quant-params').value || '{}')
       };
       payload[seriesKey] = series;
-      setHTML('quant-result', '<div class="notice">正在计算…</div>');
+      setHTML('quant-result', loadingHTML('正在计算指标…'));
       renderQuant(await api('/api/quant', { method: 'POST', body: JSON.stringify(payload) }));
+      toast('量化指标计算完成');
     } catch (err) { showError('quant-result', err); }
   });
 
   $('quote-form').addEventListener('submit', async function (event) {
     event.preventDefault();
     try {
-      setHTML('quote-result', '<div class="notice">正在查询行情…</div>');
+      setHTML('quote-result', loadingHTML('正在查询行情…'));
       renderQuote(await api('/api/quote?ticker=' + encodeURIComponent($('quote-ticker').value)));
       await loadHealth();
     } catch (err) { showError('quote-result', err); }
@@ -611,6 +756,7 @@ function bindEvents() {
         body: JSON.stringify({ name: $('portfolio-name').value, cash: Number($('portfolio-cash').value || 0) })
       });
       setHTML('portfolio-create-result', '<div class="notice">已创建组合 ' + esc(data.item.id) + '</div>');
+      toast('组合已创建');
       await loadPortfolios();
     } catch (err) { showError('portfolio-create-result', err); }
   });
@@ -629,6 +775,7 @@ function bindEvents() {
         })
       });
       setHTML('holding-result', '<div class="notice">持仓已保存；估值时才会请求行情。</div>');
+      toast('持仓已保存到本地');
       await loadPortfolios();
     } catch (err) { showError('holding-result', err); }
   });
@@ -647,12 +794,13 @@ function bindEvents() {
     try {
       var capability = $('trading-capability').value;
       var config = JSON.parse($('trading-config').value || '{}');
-      setHTML('trading-result', '<div class="notice">正在运行规则检查…</div>');
+      setHTML('trading-result', loadingHTML('正在运行规则检查…'));
       var data = await api('/api/trading/run', {
         method: 'POST',
         body: JSON.stringify({ capability: capability, config: config })
       });
       renderTrading(data);
+      toast('交易规则检查完成');
       await loadHealth();
     } catch (err) { showError('trading-result', err); }
   });
@@ -675,6 +823,7 @@ function bindEvents() {
         method: 'POST', body: JSON.stringify({ plan_id: planId, config: config })
       });
       setHTML('broker-plan-result', '<div class="notice">交易计划 ' + esc(data.plan_id) + ' 已登记。</div>');
+      toast('交易计划已登记');
       await loadBrokerConfig();
     } catch (err) { showError('broker-plan-result', err); }
   });
@@ -694,6 +843,7 @@ function bindEvents() {
         ? await api('/api/broker/submit', { method: 'POST', body: JSON.stringify(body) })
         : await api('/api/broker/preview', { method: 'POST', body: JSON.stringify(body) });
       renderBrokerOrder(data);
+      toast(submit ? '订单已提交（纸面撮合）' : '风控预演完成');
       await loadBrokerAudit();
       await loadHealth();
     } catch (err) { showError('broker-order-result', err); }
@@ -718,6 +868,7 @@ function bindEvents() {
         })
       });
       setHTML('feedback-add-result', '<div class="notice">已记录 ' + esc(data.item.id) + '</div>');
+      toast('反馈已入账');
       await loadFeedback();
     } catch (err) { showError('feedback-add-result', err); }
   });
@@ -731,6 +882,7 @@ function bindEvents() {
         body: JSON.stringify({ issue: issue, event: $('sync-event').value })
       });
       setHTML('sync-result', '<div class="notice">' + esc(data.action) + '：' + esc(data.detail) + '</div>');
+      toast('issue 同步完成');
       await loadFeedback();
     } catch (err) { showError('sync-result', err); }
   });
@@ -738,6 +890,8 @@ function bindEvents() {
 
 document.addEventListener('DOMContentLoaded', function () {
   bindEvents();
+  var initial = (location.hash || '').replace('#', '');
+  activateTab(PAGES[initial] ? initial : 'overview', false);
   loadOverview();
   loadTradingCapabilities();
   loadMonitorRules();

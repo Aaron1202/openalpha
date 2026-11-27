@@ -62,6 +62,14 @@ Report ──► audit() ──► render_markdown() / render_json() ──► �
 | 行情数据源 | `openalpha.providers.base.MarketDataProvider` | 传入 `MarketDataTool` 或工作台 quote provider |
 | Web API | `openalpha.web.server.WebApp` | `/api/*` 路由，静态前端在 `web/static/` |
 
+### 展示层
+
+`web/static/` 为原生 HTML/CSS/JS，无构建步骤与第三方依赖：
+
+- `index.html`：分组侧边导航（研究与数据 / 交易与执行 / 系统与协作）、随页签切换的页头、总览 Hero / KPI / 能力矩阵 / 数据链路 / 快速入口、页脚风险提示条。
+- `style.css`：设计令牌集中在 `:root`（含红涨 `--up` 与绿跌 `--down`），卡片、表格、标签、加载态和响应式规则统一定义。
+- `app.js`：API 结果统一经 `setHTML()` 渲染并自动包裹表格滚动容器；`activateTab()` 同步页头与 URL hash；`loadingHTML()` / `toast()` 提供操作反馈；`drawLine()` 生成带网格与渐变面积的 SVG 序列图。
+
 ## 反馈闭环
 
 ```text

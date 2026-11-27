@@ -276,6 +276,32 @@ class WebAppTests(unittest.TestCase):
         self.assertIn(b"OpenAlpha", body)
         self.assertIn("text/html", content_type)
 
+    def test_static_assets_include_optimized_shell(self):
+        status, body, _ = self.app.static("/")
+        self.assertEqual(status, 200)
+        for marker in (b"app-shell", b"hero-title", b"quick-grid", b"toast-host", b'wrap="off"'):
+            self.assertIn(marker, body)
+
+        status, script, content_type = self.app.static("/static/app.js")
+        self.assertEqual(status, 200)
+        self.assertIn("javascript", content_type)
+        for marker in (b"activateTab", b"loadingHTML", b"function toast", b"drawLine"):
+            self.assertIn(marker, script)
+
+        status, css, _ = self.app.static("/static/style.css")
+        self.assertEqual(status, 200)
+        for marker in (b"--up:", b"--down:", b".sidebar", b".table-wrap"):
+            self.assertIn(marker, css)
+
+    def test_overview_capabilities_are_current(self):
+        status, payload = self.app.api("GET", "/api/overview")
+        self.assertEqual(status, 200)
+        labels = payload["capabilities"]
+        self.assertIn("六个内置分析技能", labels)
+        self.assertTrue(any("真实行情价" in item for item in labels))
+        self.assertEqual(payload["counts"]["skills"], 6)
+        self.assertIn("不构成投资建议", payload["disclaimer"])
+
 
 if __name__ == "__main__":
     unittest.main()

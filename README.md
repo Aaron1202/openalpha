@@ -146,7 +146,7 @@ Provider 必须声明 `quality` 契约（仅 `primary` / `secondary`），提交
 - **数据源健康**：展示每个 provider / 工具的最近调用状态、耗时、失败次数与原因；进程重启后重置为未调用。
 - **反馈闭环**：录入反馈、生成 issue 正文、模拟 issue 同步与状态标签流转，和 GitHub Action 共用同一套台账解析逻辑。
 
-常用接口：`/api/overview`、`/api/research`、`/api/quant`、`/api/trading/capabilities`、`/api/trading/run`、`/api/monitor/rules`、`/api/monitor/config`、`/api/monitor/scan`、`/api/monitor/alerts`、`/api/broker/config`、`/api/broker/live-price`、`/api/broker/plans`、`/api/broker/preview`、`/api/broker/submit`、`/api/broker/orders`、`/api/broker/audit`、`/api/quote`、`/api/portfolios`、`/api/health`、`/api/feedback`。行情当前只覆盖 6 位 A 股代码；接口无数据或网络失败时返回数据缺口，不返回缓存价或占位价。工作台前端浅底深字、红涨绿跌，所有页面底部固定显示免责声明。
+常用接口：`/api/overview`、`/api/research`、`/api/quant`、`/api/trading/capabilities`、`/api/trading/run`、`/api/monitor/rules`、`/api/monitor/config`、`/api/monitor/scan`、`/api/monitor/alerts`、`/api/broker/config`、`/api/broker/live-price`、`/api/broker/plans`、`/api/broker/preview`、`/api/broker/submit`、`/api/broker/orders`、`/api/broker/audit`、`/api/quote`、`/api/portfolios`、`/api/health`、`/api/feedback`。行情当前只覆盖 6 位 A 股代码；接口无数据或网络失败时返回数据缺口，不返回缓存价或占位价。展示层采用「深色侧边导航 + 浅色内容区」：九个页签按研究与数据 / 交易与执行 / 系统与协作分组，页头随页签切换并记忆 URL hash；总览页含 Hero、KPI 指标卡、能力标签、六步数据链路与八个快速入口。表格统一放进可滚动容器，JSON 输入框不软折行，加载态带 spinner，操作结果用 Toast 反馈；量化序列图带网格、渐变面积与首末点标记，按红涨绿跌着色。所有页面固定显示免责声明，页脚常驻风险提示条。
 
 ## 项目结构
 
@@ -170,6 +170,7 @@ src/openalpha/
   skills/            # 六个内置技能：估值、财报、辩论、回测审计、量化、交易员
   feedback/          # 结构化反馈台账、issue 导出与同步
   web/               # 本地工作台：标准库 HTTP 服务、JSON API、静态前端
+    static/          # 侧边导航、总览展示、SVG 图表与交互（原生 HTML/CSS/JS，无依赖）
 scripts/             # 来源等级静态契约检查
 data/feedback.jsonl  # 由 issue 自动同步的反馈台账（可提交）
 .github/             # issue 模板、PR 模板、CI、反馈同步工作流
@@ -184,7 +185,7 @@ docs/                # 架构、插件指南、数据规范
 
 ## 路线图
 
-见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.10（P0 + P1 + 六项内置技能 + 反馈自动同步 + 本地一体化工作台 + 资深交易员规则 + 常驻监控与受控下单 + 真实行情联动）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、六个内置技能、反馈 issue 自动同步、A 股行情与日 K provider、本地组合、数据源健康看板、14 类常驻监控告警与默认纸面的券商下单适配层均可用；监控与下单已接入东方财富真实行情，取价证据进入风控检查与审计链，真实数据演练记录见 [reports/live-trade-2026-11-27.md](reports/live-trade-2026-11-27.md)。社区评测数据集与更丰富市场的数据源仍在共建。技能默认不启用，用 `--skills all` 或注册接口开启。真实券商下单接口需调用方自行注入持牌券商官方客户端，本仓库不内置任何券商协议或密钥，也从未发送真实资金委托。
+见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.11（P0 + P1 + 六项内置技能 + 反馈自动同步 + 本地一体化工作台 + 资深交易员规则 + 常驻监控与受控下单 + 真实行情联动 + 展示层重构）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、六个内置技能、反馈 issue 自动同步、A 股行情与日 K provider、本地组合、数据源健康看板、14 类常驻监控告警与默认纸面的券商下单适配层均可用；监控与下单已接入东方财富真实行情，取价证据进入风控检查与审计链，真实数据演练记录见 [reports/live-trade-2026-11-27.md](reports/live-trade-2026-11-27.md)。社区评测数据集与更丰富市场的数据源仍在共建。技能默认不启用，用 `--skills all` 或注册接口开启。真实券商下单接口需调用方自行注入持牌券商官方客户端，本仓库不内置任何券商协议或密钥，也从未发送真实资金委托。展示层已重构为分组侧边导航、Hero 总览、KPI 与能力矩阵、数据链路图、快速入口、可滚动表格、加载态与 Toast 反馈，并保留红涨绿跌与固定免责声明。
 
 ## 许可
 
