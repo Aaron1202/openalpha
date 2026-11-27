@@ -3,6 +3,10 @@ description: 提交建议、疑问或体验问题（可由 CLI issue-body 生成
 title: "[反馈] "
 labels: ["feedback"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        提交后会自动同步到反馈台账。维护者可用 `status:triaged` / `status:accepted` / `status:rejected` / `status:fixed` 标签更新状态。
   - type: dropdown
     id: kind
     attributes:

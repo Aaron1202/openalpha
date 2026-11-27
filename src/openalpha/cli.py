@@ -6,12 +6,13 @@ import argparse
 import json
 import re
 from datetime import date
+from pathlib import Path
 from typing import Sequence
 
 from .agent import ResearchAgent, create_default_registry
 from .analysis import render_json, render_markdown
 from .calendar import CNTradingCalendar
-from .feedback import Feedback, FeedbackStore, render_issue
+from .feedback import Feedback, FeedbackStore, render_issue, sync_issue
 from .feedback.schema import KINDS
 from .fiscal import FiscalCalendar
 from .providers import CNInfoAnnouncementProvider
@@ -71,6 +72,13 @@ def build_parser() -> argparse.ArgumentParser:
     issue = sub.add_parser("issue-body", help="将反馈导出为 GitHub issue 正文")
     issue.add_argument("feedback_id")
     issue.add_argument("--store", help="反馈台账路径（JSONL）")
+
+    sync = sub.add_parser("feedback-sync", help="把 GitHub issue 同步进反馈台账")
+    sync.add_argument("--issue-json", required=True, help="GitHub issue 对象 JSON 文件")
+    sync.add_argument(
+        "--event", default="opened", help="触发事件：opened / edited / labeled / ..."
+    )
+    sync.add_argument("--store", help="反馈台账路径（JSONL）")
 
     return parser
 
@@ -180,6 +188,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"未找到反馈 {args.feedback_id}")
             return 1
         print(render_issue(item))
+        return 0
+
+    if args.command == "feedback-sync":
+        try:
+            payload = json.loads(Path(args.issue_json).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"输入错误：无法读取 issue JSON：{exc}")
+            return 2
+        result = sync_issue(store, payload, args.event)
+        print(f"{result.action}: {result.detail}")
         return 0
 
     return 2

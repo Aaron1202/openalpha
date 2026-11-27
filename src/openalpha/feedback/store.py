@@ -39,17 +39,27 @@ class FeedbackStore:
                 return item
         return None
 
-    def set_status(self, feedback_id: str, status: str) -> bool:
-        items = self.list()
-        for item in items:
-            if item.id == feedback_id:
-                item.status = status
-                break
-        else:
-            return False
+    def _write(self, items: list[Feedback]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(
             "\n".join(json.dumps(x.to_dict(), ensure_ascii=False) for x in items) + "\n",
             encoding="utf-8",
         )
-        return True
+
+    def set_status(self, feedback_id: str, status: str) -> bool:
+        return self.update(feedback_id, status=status)
+
+    def update(self, feedback_id: str, **changes: object) -> bool:
+        """更新一条反馈；未知字段被忽略，值仍经过 Feedback 校验。"""
+        items = self.list()
+        for index, item in enumerate(items):
+            if item.id != feedback_id:
+                continue
+            data = item.to_dict()
+            for key, value in changes.items():
+                if key in Feedback.__dataclass_fields__:
+                    data[key] = value
+            items[index] = Feedback.from_dict(data)
+            self._write(items)
+            return True
+        return False

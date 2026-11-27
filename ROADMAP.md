@@ -21,7 +21,7 @@
 
 ## v0.3 · 社区工作流
 
-- [ ] GitHub Action：把反馈 issue 自动同步为 JSONL
+- [x] GitHub Action：把反馈 issue 自动同步为 JSONL（见下方交付记录）
 - [ ] PR 模板自动校验"来源+时点"字段
 - [ ] 数据集：社区标注的"错误结论 → 正确证据"对
 - [ ] 多语言文档
@@ -64,9 +64,17 @@
 - 测试由 47 项增至 60 项；真实 provider 运行时未产生误报，静态检查通过。
 
 **P2 · 让社区协作自动化**
-- GitHub Action 把反馈 issue 同步进 JSONL，并用状态标签驱动关闭
-- 数据集：社区标注的「错误结论 → 正确证据」对，用于回归与评测
+- [x] GitHub Action 把反馈 issue 同步进 `data/feedback.jsonl`，状态标签驱动台账状态（`status:triaged` / `accepted` / `rejected` / `fixed`）
+- [ ] 数据集：社区标注的「错误结论 → 正确证据」对，用于回归与评测
 - [x] 多角色辩论技能（看多/看空）与回测过拟合审计（四项内置技能已全部落地）
+
+### P2 反馈 issue 自动同步交付记录（2026-11-27）
+
+- 新增 `feedback/sync.py`：同时解析 issue forms（`### 标题`）与 CLI `issue-body`（`## 标题` + `- 键：值`）两种正文；`feedback` 标签为入口条件，类型非法或内容为空则跳过并说明原因。
+- 按 issue 编号幂等入账：首次创建并记录 `github_issue` 元数据，`labeled` 事件更新状态，`edited` / `reopened` 事件同步正文修订；`FeedbackStore.update()` 统一处理字段更新与校验。
+- CLI 新增 `feedback-sync --issue-json <file> --event <name> --store <path>`；工作流 `feedback-sync.yml` 在 issues 事件触发后将台账变更提交回仓库，使用最小 `contents: write` 权限与并发串行控制。
+- 台账路径采用可提交的 `data/feedback.jsonl`（`OPENALPHA_FEEDBACK_FILE` 可覆盖），避开被忽略的 `.openalpha/`。
+- 测试由 86 项增至 98 项；解析、幂等、状态标签、正文更新与 CLI 端到端均通过。
 
 ### 内置技能交付记录（2026-11-27）
 

@@ -54,7 +54,12 @@ python3 -m openalpha.cli research "技能分析" --skills all \
 python3 -m openalpha.cli feedback-add --kind correction \
   --content "PE 时点应标注为 2026Q2" --target "投研报告：按给定输入计算 PE"
 python3 -m openalpha.cli issue-body <反馈ID>
+
+# 本地验证一次 issue 同步（GitHub 侧由工作流自动触发）
+python3 -m openalpha.cli feedback-sync --issue-json issue.json --store data/feedback.jsonl
 ```
+
+GitHub 侧提交带 `feedback` 标签的 issue 后，`feedback-sync` 工作流会把正文解析成结构化条目，写入 `data/feedback.jsonl` 并作为提交回写仓库。同步按 issue 编号幂等，不会重复入账；维护者打上 `status:triaged` / `status:accepted` / `status:rejected` / `status:fixed` 标签即可更新台账状态，`edited` 事件会同步正文修订。
 
 演示输出不会包含任何虚构行情数据：行情工具在没有配置 provider 时会明确报告"当前数据源未覆盖"。接入 `--provider cninfo` 后，公告标题、披露日期和 PDF 原文链接全部来自巨潮资讯网；`--json` 输出 `openalpha.report/v1` 证据链，包含每条 Evidence 的 id、来源、结构化时点、数值、来源等级，以及 `conflicts`（证据分歧）字段。
 
@@ -76,7 +81,8 @@ src/openalpha/
   skills/            # 四个内置技能：估值、财报解读、辩论、回测审计
   feedback/          # 结构化反馈台账与 issue 导出
 scripts/             # 来源等级静态契约检查
-.github/             # issue 模板、PR 模板、CI
+data/feedback.jsonl  # 由 issue 自动同步的反馈台账（可提交）
+.github/             # issue 模板、PR 模板、CI、反馈同步工作流
 docs/                # 架构、插件指南、数据规范
 ```
 
@@ -88,7 +94,7 @@ docs/                # 架构、插件指南、数据规范
 
 ## 路线图
 
-见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.4（P0 + P1 + 四项内置技能全部完成）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约，以及估值/财报解读/多角色辩论/回测过拟合审计四个内置技能均已可用；行情 provider、反馈 issue 自动同步与评测数据集等待社区共建。技能默认不启用，用 `--skills all` 或注册接口开启。
+见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.5（P0 + P1 + 四项内置技能 + 反馈自动同步）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、四个内置技能与反馈 issue 自动同步均已可用；行情 provider、评测数据集与数据源健康度看板等待社区共建。技能默认不启用，用 `--skills all` 或注册接口开启。
 
 ## 许可
 
