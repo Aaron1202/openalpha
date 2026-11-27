@@ -13,6 +13,8 @@
   以内容哈希做主键，重复导入幂等。
 - 既有 JSON / JSONL 仍是各引擎的直接写入目标；SQLite 是统一镜像、归档与查询层，
   Web / CLI 在关键动作后把结构化结果镜像入库，避免改动既有引擎的写入语义。
+- 本机行情入库：``import_kline_parquet`` 只读取 parquet 并写入 ``kline_bars``，来源固定
+  ``secondary``；按 ``(symbol, trade_date, source)`` 幂等，非法行只跳过不补零。
 """
 
 from __future__ import annotations
@@ -25,13 +27,13 @@ import re
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
 from .models import DISCLAIMER, SOURCE_QUALITY
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DB_ENV = "OPENALPHA_DB_FILE"
 DEFAULT_DB_PATH = Path(".openalpha") / "openalpha.db"
 MAX_QUERY_ROWS = 500
@@ -40,6 +42,12 @@ DB_DISCLAIMER = (
     "本地数据库仅归档本机已产生的数据，不新增、不推断、不补造任何行情或结论；"
     "第三方行情固定标注为 secondary（需核实原文）。" + DISCLAIMER
 )
+
+#: 本机 parquet 行情库的统一来源标注（写死在库里，便于按来源聚合与幂等重导）
+LOCAL_KLINE_SOURCE = "本机 quant parquet 行情库（第三方整理，需核实原文）"
+
+#: 全量行数超过该值时提示数据库体积（行数 × 每行索引后约 300B）
+BULK_IMPORT_HINT_ROWS = 500_000
 
 # ---------------------------------------------------------------------------
 # 表结构：每张表都保留来源 / 时点 / 来源等级，行级 payload_json 保留原始结构
@@ -229,6 +237,13 @@ VIEW_DDL: dict[str, str] = {
     "v_screener_latest": """CREATE VIEW IF NOT EXISTS v_screener_latest AS
         SELECT horizon, MAX(created_at) AS last_run, COUNT(*) AS runs
         FROM screener_runs GROUP BY horizon""",
+    "v_kline_coverage": """CREATE VIEW IF NOT EXISTS v_kline_coverage AS
+        SELECT symbol,
+               COUNT(*) AS bars,
+               MIN(trade_date) AS first_date,
+               MAX(trade_date) AS last_date,
+               COUNT(DISTINCT source) AS sources
+        FROM kline_bars GROUP BY symbol""",
 }
 
 VIEW_ORDER = tuple(VIEW_DDL)
@@ -309,6 +324,58 @@ def _as_dict(value: Any) -> dict[str, Any]:
     if not isinstance(result, dict):
         raise ValueError("记录必须是对象")
     return result
+
+
+_SYMBOL_PATTERN = re.compile(
+    r"^(?:(sh|sz|bj)[.\-_]?(\d{6})|(\d{6})[.\-_]?(sh|sz|bj)?)$", re.IGNORECASE
+)
+
+
+def _norm_date(value: Any) -> str | None:
+    """把 date / datetime / '2026-11-27' / '20261127' 统一成 YYYY-MM-DD；不认识返回 None。"""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    text = str(value).strip()
+    if not text:
+        return None
+    if "T" in text:
+        text = text.split("T", 1)[0]
+    if " " in text:
+        text = text.split(" ", 1)[0]
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return text
+    if re.fullmatch(r"\d{8}", text):
+        return f"{text[:4]}-{text[4:6]}-{text[6:]}"
+    return None
+
+
+def _norm_kline_symbol(value: Any) -> str | None:
+    """统一成 sh600519 / sz000001 / bj430047；无法判断交易所时返回 None。
+
+    裸 6 位按板块前缀推断（60/68/9→sh，00/30/20→sz，43/83/87/88/4/8→bj）；
+    000001 这类「上证指数 / 平安银行」重名必须由上游给出交易所前缀，否则会被推断成 sz。
+    """
+    text = str(value or "").strip().lower().replace(" ", "")
+    if not text:
+        return None
+    match = _SYMBOL_PATTERN.match(text)
+    if not match:
+        return None
+    prefix = match.group(1) or match.group(4)
+    digits = match.group(2) or match.group(3)
+    if prefix:
+        return prefix.lower() + digits
+    if digits.startswith(("60", "68", "9")):
+        return "sh" + digits
+    if digits.startswith(("00", "30", "20")):
+        return "sz" + digits
+    if digits.startswith(("43", "83", "87", "88", "4", "8")):
+        return "bj" + digits
+    return None
 
 
 def resolve_db_path(path: str | Path | None = None) -> str:
@@ -520,7 +587,9 @@ class LocalDatabase:
         quality: str = "secondary",
         as_of: str | None = None,
     ) -> int:
-        symbol = str(symbol or "").strip().upper()
+        raw_symbol = str(symbol or "").strip()
+        # A 股统一成 sh600519 / sz000001，避免裸 6 位与带前缀代码并存
+        symbol = _norm_kline_symbol(raw_symbol) or raw_symbol.upper()
         if not symbol:
             raise ValueError("symbol 不能为空")
         src = str(source or "").strip() or "未标注来源"
@@ -561,6 +630,290 @@ class LocalDatabase:
                     src,
                 )
         return inserted
+
+    # ---------- 写入：批量导入本机行情库 ----------
+    def import_kline_rows(
+        self,
+        rows: Any,
+        *,
+        source: str = LOCAL_KLINE_SOURCE,
+        quality: str = "secondary",
+        batch_size: int = 20000,
+    ) -> dict[str, Any]:
+        """把任意可迭代的日 K 字典批量写入 ``kline_bars``；幂等、可验证、不补造。
+
+        每行接受 ``symbol``/``code`` 与 ``date``/``trade_date``；价格与成交量必须是
+        有限数、OHLC 为正且 ``high >= low``，非法行只计入 ``skipped``，绝不用占位值
+        补齐。同一 ``(symbol, trade_date, source)`` 重复写入会被忽略，因此重复导入
+        不会产生重复行。
+        """
+        src = str(source or "").strip() or LOCAL_KLINE_SOURCE
+        if quality not in SOURCE_QUALITY:
+            raise ValueError(f"未知来源等级 {quality!r}")
+        if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
+            raise ValueError("batch_size 必须是正整数")
+
+        read = skipped = inserted = 0
+        symbols: set[str] = set()
+        first_date: str | None = None
+        last_date: str | None = None
+        gaps: list[str] = []
+        buffer: list[tuple[Any, ...]] = []
+
+        def flush(conn: sqlite3.Connection) -> int:
+            if not buffer:
+                return 0
+            before = conn.total_changes
+            conn.executemany(
+                """INSERT OR IGNORE INTO kline_bars
+                (symbol, trade_date, source, open, high, low, close, volume, amount, as_of, quality)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                buffer,
+            )
+            changed = conn.total_changes - before
+            buffer.clear()
+            return changed
+
+        with self._lock:
+            conn = self._connect()
+            previous_sync = int(conn.execute("PRAGMA synchronous").fetchone()[0])
+            conn.execute("PRAGMA synchronous = OFF")  # 单次批量导入，减少 fsync 开销
+            try:
+                for item in rows:
+                    read += 1
+                    if not isinstance(item, dict):
+                        skipped += 1
+                        continue
+                    symbol = _norm_kline_symbol(item.get("symbol") or item.get("code"))
+                    trade_date = _norm_date(item.get("trade_date") or item.get("date"))
+                    open_ = _float(item.get("open"))
+                    high = _float(item.get("high"))
+                    low = _float(item.get("low"))
+                    close = _float(item.get("close"))
+                    volume = _float(item.get("volume"))
+                    amount = _float(item.get("amount"))
+                    if symbol is None or trade_date is None:
+                        skipped += 1
+                        if len(gaps) < 20:
+                            gaps.append(f"第 {read} 行缺少可识别代码或日期，已跳过")
+                        continue
+                    if (
+                        None in (open_, high, low, close, volume)
+                        or min(open_, high, low, close) <= 0
+                        or high < low
+                        or volume < 0
+                    ):
+                        skipped += 1
+                        if len(gaps) < 20:
+                            gaps.append(f"{symbol} {trade_date} 价格/成交量非法，已跳过（不补零）")
+                        continue
+                    buffer.append(
+                        (
+                            symbol, trade_date, src, open_, high, low, close,
+                            volume, amount, trade_date, quality,
+                        )
+                    )
+                    symbols.add(symbol)
+                    if first_date is None or trade_date < first_date:
+                        first_date = trade_date
+                    if last_date is None or trade_date > last_date:
+                        last_date = trade_date
+                    if len(buffer) >= batch_size:
+                        with self._transaction() as batch_conn:
+                            inserted += flush(batch_conn)
+                with self._transaction() as batch_conn:
+                    inserted += flush(batch_conn)
+            finally:
+                conn.execute(f"PRAGMA synchronous = {previous_sync}")
+        if inserted:
+            self.record_event(
+                "kline_import",
+                {
+                    "source": src,
+                    "inserted": inserted,
+                    "symbols": len(symbols),
+                    "first": first_date,
+                    "last": last_date,
+                },
+                source=src,
+            )
+        return {
+            "schema_version": "openalpha.database/kline-import-v1",
+            "source": src,
+            "quality": quality,
+            "rows_read": read,
+            "rows_inserted": inserted,
+            "rows_skipped": skipped,
+            "rows_duplicate": max(read - inserted - skipped, 0),
+            "symbols": len(symbols),
+            "first_date": first_date,
+            "last_date": last_date,
+            "gaps": gaps,
+            "disclaimer": DB_DISCLAIMER,
+        }
+
+    def import_kline_parquet(
+        self,
+        path: Any,
+        *,
+        source: str = LOCAL_KLINE_SOURCE,
+        quality: str = "secondary",
+        symbols: Any = None,
+        since: str | None = None,
+        until: str | None = None,
+        max_rows: int | None = None,
+        batch_size: int = 20000,
+        default_symbol: str | None = None,
+    ) -> dict[str, Any]:
+        """从 parquet 日 K（长表或单只宽表）流式导入；需要 pyarrow。
+
+        只做「读取 + 校验 + 入库」，不修改源文件；``symbols`` / ``since`` /
+        ``until`` / ``max_rows`` 用于限定范围，过滤掉的观测不会进入数据库。
+        """
+        try:
+            import pyarrow.parquet as pq
+        except Exception as exc:  # pragma: no cover - 环境缺依赖
+            raise RuntimeError(
+                "读取本地 parquet 日 K 需要 pyarrow："
+                "pip install 'openalpha[local-data]'，或改用项目内 .venv/bin/python 运行"
+            ) from exc
+
+        target = Path(str(path)).expanduser()
+        if not target.is_file():
+            raise ValueError(f"parquet 文件不存在：{target}")
+        names = set(pq.read_schema(target).names)
+        missing = {"date", "open", "high", "low", "close", "volume"} - names
+        if missing:
+            raise ValueError(f"{target.name} 缺少必要列：{', '.join(sorted(missing))}")
+        if "code" not in names and not default_symbol:
+            raise ValueError(f"{target.name} 无 code 列，需要显式提供 default_symbol")
+
+        columns = [
+            name
+            for name in ("date", "open", "high", "low", "close", "volume", "amount", "code")
+            if name in names
+        ]
+        if isinstance(symbols, str):
+            symbols = [part for part in symbols.replace("，", ",").split(",") if part.strip()]
+        wanted = {
+            code for code in (_norm_kline_symbol(item) for item in (symbols or [])) if code
+        } or None
+        since_date = _norm_date(since) if since else None
+        until_date = _norm_date(until) if until else None
+        if since and since_date is None:
+            raise ValueError("since 必须是 YYYY-MM-DD")
+        if until and until_date is None:
+            raise ValueError("until 必须是 YYYY-MM-DD")
+        limit = None if max_rows is None else int(max_rows)
+        if limit is not None and limit < 0:
+            raise ValueError("max_rows 不能为负数")
+        fallback = _norm_kline_symbol(default_symbol) if default_symbol else None
+
+        def stream() -> Iterator[dict[str, Any]]:
+            produced = 0
+            parquet = pq.ParquetFile(target)
+            for batch in parquet.iter_batches(batch_size=batch_size, columns=columns):
+                for record in batch.to_pylist():
+                    symbol = _norm_kline_symbol(record.get("code")) or fallback
+                    trade_date = _norm_date(record.get("date"))
+                    if wanted and symbol not in wanted:
+                        continue
+                    if since_date and (trade_date is None or trade_date < since_date):
+                        continue
+                    if until_date and (trade_date is None or trade_date > until_date):
+                        continue
+                    if limit is not None and produced >= limit:
+                        return
+                    produced += 1
+                    yield {
+                        "symbol": symbol,
+                        "date": trade_date,
+                        "open": record.get("open"),
+                        "high": record.get("high"),
+                        "low": record.get("low"),
+                        "close": record.get("close"),
+                        "volume": record.get("volume"),
+                        "amount": record.get("amount"),
+                    }
+
+        result = self.import_kline_rows(
+            stream(), source=source, quality=quality, batch_size=batch_size
+        )
+        result["path"] = str(target)
+        if result.get("inserted", 0) >= BULK_IMPORT_HINT_ROWS:
+            try:
+                result["db_bytes"] = Path(self.path).stat().st_size
+            except OSError:
+                result["db_bytes"] = None
+            result["bulk"] = True
+        return result
+
+    def normalize_kline_symbols(self, *, dry_run: bool = False) -> dict[str, Any]:
+        """把 ``kline_bars`` 中的裸 6 位代码改写成 sh/sz/bj 前缀形式。
+
+        只改写能可靠推断交易所的代码；改写时用 ``INSERT OR IGNORE`` 合并到目标
+        symbol，再删除旧行，因此同源同日的重复观测会被去重而不会覆盖已有数据。
+        无法推断的代码原样保留并写入 ``gaps``。
+        """
+        legacy: list[str] = []
+        plan: list[tuple[str, str]] = []
+        gaps: list[str] = []
+        migrated = 0
+        with self._lock:
+            conn = self._connect()
+            rows = conn.execute(
+                "SELECT DISTINCT symbol FROM kline_bars "
+                "WHERE symbol NOT LIKE 'sh%' AND symbol NOT LIKE 'sz%' AND symbol NOT LIKE 'bj%' "
+                "ORDER BY symbol"
+            ).fetchall()
+            legacy = [str(row[0]) for row in rows]
+            for old in legacy:
+                new = _norm_kline_symbol(old)
+                if not new or new == old:
+                    gaps.append(f"{old}：无法推断交易所前缀，保留原样")
+                    continue
+                plan.append((old, new))
+            if dry_run:
+                for old, _ in plan:
+                    migrated += int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM kline_bars WHERE symbol = ?", (old,)
+                        ).fetchone()[0]
+                    )
+            else:
+                with self._transaction() as tx:
+                    for old, new in plan:
+                        count = int(
+                            tx.execute(
+                                "SELECT COUNT(*) FROM kline_bars WHERE symbol = ?", (old,)
+                            ).fetchone()[0]
+                        )
+                        tx.execute(
+                            """INSERT OR IGNORE INTO kline_bars
+                            (symbol, trade_date, source, open, high, low, close, volume, amount, as_of, quality)
+                            SELECT ?, trade_date, source, open, high, low, close, volume, amount, as_of, quality
+                            FROM kline_bars WHERE symbol = ?""",
+                            (new, old),
+                        )
+                        tx.execute("DELETE FROM kline_bars WHERE symbol = ?", (old,))
+                        migrated += count
+                    if plan:
+                        self._append_event(
+                            tx,
+                            "kline_symbols_normalized",
+                            {"migrated": migrated, "symbols": len(plan)},
+                            "openalpha.database",
+                        )
+        return {
+            "schema_version": "openalpha.database/normalize-kline-v1",
+            "dry_run": dry_run,
+            "legacy_symbols": len(legacy),
+            "normalized_symbols": len(plan),
+            "rows_migrated": migrated,
+            "mapping": [f"{old}->{new}" for old, new in plan],
+            "gaps": gaps,
+            "disclaimer": DB_DISCLAIMER,
+        }
 
     # ---------- 写入：选股 ----------
     def save_screener_run(self, outcome: Any, *, source: str = "openalpha.screener") -> str:
@@ -1056,12 +1409,51 @@ def open_database(path: str | Path | None = None) -> LocalDatabase:
     return LocalDatabase(path)
 
 
+def scan_kline_parquet(path: Any) -> dict[str, Any]:
+    """只读扫描 parquet 日 K：行数、列、代码数与日期范围；不写入任何数据。"""
+    try:
+        import pyarrow.compute as pc
+        import pyarrow.parquet as pq
+    except Exception as exc:  # pragma: no cover - 环境缺依赖
+        raise RuntimeError(
+            "扫描 parquet 日 K 需要 pyarrow：pip install 'openalpha[local-data]'"
+        ) from exc
+    target = Path(str(path)).expanduser()
+    if not target.is_file():
+        raise ValueError(f"parquet 文件不存在：{target}")
+    metadata = pq.ParquetFile(target).metadata
+    schema = pq.read_schema(target)
+    info: dict[str, Any] = {
+        "schema_version": "openalpha.database/kline-scan-v1",
+        "path": str(target),
+        "rows": int(metadata.num_rows),
+        "row_groups": int(metadata.num_row_groups),
+        "size_bytes": target.stat().st_size,
+        "columns": list(schema.names),
+        "symbols": None,
+        "first_date": None,
+        "last_date": None,
+        "disclaimer": DB_DISCLAIMER,
+    }
+    columns = [name for name in ("date", "code") if name in schema.names]
+    if columns:
+        table = pq.read_table(target, columns=columns)
+        if "code" in table.column_names and table.num_rows:
+            info["symbols"] = len(set(table["code"].to_pylist()))
+        if "date" in table.column_names and table.num_rows:
+            info["first_date"] = str(pc.min(table["date"]))[:10]
+            info["last_date"] = str(pc.max(table["date"]))[:10]
+    return info
+
+
 __all__ = [
     "DB_ENV",
     "DEFAULT_DB_PATH",
     "LEGACY_FILES",
+    "LOCAL_KLINE_SOURCE",
     "SCHEMA_VERSION",
     "LocalDatabase",
     "open_database",
     "resolve_db_path",
+    "scan_kline_parquet",
 ]

@@ -217,8 +217,108 @@ def build_parser() -> argparse.ArgumentParser:
     db_events = db_sub.add_parser("events", parents=[db_parent], help="查看最近的统一事件流")
     db_events.add_argument("--limit", type=int, default=30)
     db_events.add_argument("--json", action="store_true", help="输出 JSON")
+    db_kline = db_sub.add_parser(
+        "import-kline", parents=[db_parent],
+        help="把本机 parquet 日 K 导入数据库（需 pyarrow；默认读去重 catalog）",
+    )
+    db_kline.add_argument("--catalog", help="catalog parquet 路径，默认 <root>/.openalpha/local_catalog.parquet")
+    db_kline.add_argument(
+        "--data-root",
+        help="本地行情根目录，默认 OPENALPHA_LOCAL_DATA 或 ~/.openclaw/workspace/quant/data",
+    )
+    db_kline.add_argument("--file", help="直接导入指定 parquet，跳过 catalog")
+    db_kline.add_argument("--build", action="store_true", help="先重建 catalog（多文件合并 + 按优先级去重）")
+    db_kline.add_argument("--root", default=str(Path.cwd()), help="项目根目录，默认当前目录")
+    db_kline.add_argument("--symbols", help="只导入这些代码，逗号分隔（如 sh600519,sz000001）")
+    db_kline.add_argument("--since", help="只导入 >= 该日期 YYYY-MM-DD")
+    db_kline.add_argument("--until", help="只导入 <= 该日期 YYYY-MM-DD")
+    db_kline.add_argument("--max-rows", type=int, help="最多导入行数，便于试跑")
+    db_kline.add_argument("--dry-run", action="store_true", help="只扫描来源并报告，不写入数据库")
+    db_kline.add_argument("--json", action="store_true", help="输出 JSON")
+    db_norm = db_sub.add_parser(
+        "normalize-kline", parents=[db_parent],
+        help="把日 K 里的裸 6 位代码统一成 sh/sz/bj 前缀（合并重复行）",
+    )
+    db_norm.add_argument("--dry-run", action="store_true", help="只统计将迁移的行数，不改写")
+    db_norm.add_argument("--json", action="store_true", help="输出 JSON")
 
     return parser
+
+
+def _db_import_kline(db: database.LocalDatabase, args: argparse.Namespace) -> int:
+    """把本机 parquet 日 K 导入 SQLite；默认使用去重后的 catalog。"""
+    from .providers import local_catalog
+    from .providers.local import local_data_dir
+
+    root = Path(args.root).resolve()
+    catalog_path = (
+        Path(args.catalog).expanduser()
+        if args.catalog
+        else root / local_catalog.DEFAULT_CATALOG
+    )
+    try:
+        if args.file:
+            target = Path(args.file).expanduser()
+        else:
+            data_root = local_data_dir(args.data_root)
+            if args.build or not catalog_path.is_file():
+                if not data_root.is_dir():
+                    print(f"本地行情库根目录不存在：{data_root}")
+                    return 2
+                built = local_catalog.build_catalog(data_root, catalog_path)
+                print(
+                    f"已构建 catalog：{built['catalog']}（{built['rows']} 行 / "
+                    f"{built['symbols']} 个代码 / {built['first_date']} ~ {built['last_date']}）"
+                )
+            target = catalog_path
+        if args.dry_run:
+            info = database.scan_kline_parquet(target)
+            if args.json:
+                print(json.dumps(info, ensure_ascii=False, indent=2))
+            else:
+                print(f"数据文件：{info['path']}")
+                print(
+                    f"行数 {info['rows']} · 代码 {info['symbols']} · "
+                    f"日期 {info['first_date']} ~ {info['last_date']}"
+                )
+                print(
+                    f"大小 {info['size_bytes']} 字节 · 列：{', '.join(info['columns'])}"
+                )
+                print("dry-run：未写入数据库")
+            return 0
+        result = db.import_kline_parquet(
+            target,
+            symbols=args.symbols,
+            since=args.since,
+            until=args.until,
+            max_rows=args.max_rows,
+        )
+    except (OSError, ValueError, RuntimeError, TypeError) as exc:
+        print(f"输入错误：{exc}")
+        return 2
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    print(f"导入源：{result.get('path') or target}")
+    print(
+        f"读取 {result['rows_read']} 行 · 新增 {result['rows_inserted']} 行 · "
+        f"重复 {result['rows_duplicate']} 行 · 跳过 {result['rows_skipped']} 行"
+    )
+    print(
+        f"代码 {result['symbols']} 个 · 日期 {result['first_date']} ~ {result['last_date']} · "
+        f"来源等级 {result['quality']}"
+    )
+    stats = db.stats()
+    print(
+        f"数据库 kline_bars 现有 {stats['tables']['kline_bars']} 行 · "
+        f"完整性 {stats['integrity']['detail']}"
+    )
+    if result["gaps"]:
+        print(f"数据缺口（{len(result['gaps'])} 项，前 5 条）：")
+        for gap in result["gaps"][:5]:
+            print("  - " + gap)
+    print(f"来源标注：{result['source']}")
+    return 0
 
 
 def _run_db(args: argparse.Namespace) -> int:
@@ -327,6 +427,23 @@ def _run_db(args: argparse.Namespace) -> int:
             else:
                 for item in items:
                     print(f"{item['created_at']}\t{item['event_type']}\t{item['source']}")
+            return 0
+        if command == "import-kline":
+            return _db_import_kline(db, args)
+        if command == "normalize-kline":
+            result = db.normalize_kline_symbols(dry_run=args.dry_run)
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                suffix = "（dry-run，未写入）" if result["dry_run"] else ""
+                print(
+                    f"待规范代码 {result['legacy_symbols']} 个 · 可改写 {result['normalized_symbols']} 个 · "
+                    f"涉及 {result['rows_migrated']} 行{suffix}"
+                )
+                for item in result["mapping"][:10]:
+                    print("  " + item)
+                if result["gaps"]:
+                    print("无法推断（保留原样）：" + "；".join(result["gaps"][:5]))
             return 0
     except (OSError, ValueError, TypeError, json.JSONDecodeError, sqlite3.Error) as exc:
         print(f"输入错误：{exc}")

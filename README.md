@@ -201,7 +201,8 @@ python3 -m openalpha.web.server --port 8765 --local-data
 `openalpha.database` 用标准库 `sqlite3` 把散落的本地台账统一成一个可查询、可归档、可导出的单一文件，零第三方运行时依赖：
 
 - **默认位置**：`<项目根>/.openalpha/openalpha.db`（已被 `.gitignore` 忽略）；可用 `OPENALPHA_DB_FILE` 环境变量、CLI `--db` 或 `WebApp(db_path=...)` 覆盖，传 `:memory:` 使用进程内数据库。
-- **15 张表 + 3 个只读视图**：研究报告、证据链、行情快照、日 K、选股批次与结果、告警、订单/审计事件、反馈、组合与持仓、已保存配置、健康快照、统一事件流与元信息；`v_quote_coverage` / `v_alert_by_symbol` / `v_screener_latest` 供 SQL 聚合。
+- **15 张表 + 4 个只读视图**：研究报告、证据链、行情快照、日 K、选股批次与结果、告警、订单/审计事件、反馈、组合与持仓、已保存配置、健康快照、统一事件流与元信息；`v_quote_coverage` / `v_alert_by_symbol` / `v_screener_latest` / `v_kline_coverage` 供 SQL 聚合。
+- **本机行情入库**：`db import-kline` 把本地 parquet 日 K 导入 `kline_bars`（默认读上节的去重 catalog），先用 `--dry-run` 报告行数 / 代码数 / 日期范围，再全量或按 `--symbols` / `--since` / `--until` / `--max-rows` 限定导入。A 股代码统一成 `sh600519` / `sz000001`，`(symbol, trade_date, source)` 主键保证重复导入幂等；来源固定 `secondary`，非法价格与成交量只跳过、不补零。历史裸 6 位代码可用 `db normalize-kline` 合并为带前缀形式。
 - **证据链不丢**：每张行情表都保留 `source` / `as_of` / `quality`，行内 `payload_json` 保留原始结构；缺文件、坏行、缺出处写入 `gaps`，不补造占位值。
 - **非破坏性迁移**：`db import` 只读取既有 `.openalpha/*.json` / `*.jsonl`，不修改、不删除源文件；内容哈希做主键，重复导入幂等。既有 JSON/JSONL 仍是各引擎的直接写入目标，SQLite 是统一镜像与查询层。
 - **只读 SQL 闸门**：`query()` 叠加语句白名单、`PRAGMA query_only` 与 SQLite authorizer，`INSERT` / `UPDATE` / `DELETE` / DDL / `ATTACH` / 多语句 / `load_extension` 一律拒绝，并限制返回行数。
@@ -212,6 +213,10 @@ python3 -m openalpha.cli db init                        # 建表 / 幂等升级�
 python3 -m openalpha.cli db status --json              # 路径、表行数、完整性
 python3 -m openalpha.cli db tables                     # 表结构与只读视图
 python3 -m openalpha.cli db import --root .            # 导入既有台账（源文件只读、幂等）
+python3 -m openalpha.cli db import-kline --dry-run     # 查看本地 parquet 日 K 规模与日期范围
+python3 -m openalpha.cli db import-kline               # 全量导入日 K（需 pyarrow，约 1 分钟 / 500 万行）
+python3 -m openalpha.cli db normalize-kline            # 历史裸 6 位代码统一为 sh/sz/bj 前缀
+python3 -m openalpha.cli db query "SELECT * FROM v_kline_coverage ORDER BY bars DESC LIMIT 20"
 python3 -m openalpha.cli db query "SELECT symbol, COUNT(*) AS n FROM alerts GROUP BY symbol"
 python3 -m openalpha.cli db query "SELECT * FROM quotes WHERE symbol = ?" --params '["600519"]'
 python3 -m openalpha.cli db events --limit 20
@@ -252,7 +257,7 @@ src/openalpha/
   calendar.py        # 交易日历协议与周末校验实现
   fiscal.py          # 可配置财年与对齐检查
   portfolio.py       # 本地组合台账与按需估值（不落盘外部价格）
-  database.py        # 标准库 SQLite 本地数据库：统一归档、只读 SQL、幂等导入、导出
+  database.py        # 标准库 SQLite 本地数据库：统一归档、只读 SQL、幂等导入、本机行情入库、导出
   health.py          # provider / 工具健康度内存台账
   analysis/          # 综合器、冲突检测、发布前审计、Markdown/JSON 渲染
   tools/             # 计算器、量化、三周期选股、交易员规则、本地笔记检索、行情工具
@@ -275,7 +280,7 @@ docs/                # 架构、插件指南、数据规范
 
 ## 路线图
 
-见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.13（P0 + P1 + 七项内置技能 + 反馈自动同步 + 本地一体化工作台 + 资深交易员规则 + 常驻监控与受控下单 + 真实行情联动 + 展示层重构 + 三周期选股 + 本地数据库）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、七个内置技能、反馈 issue 自动同步、A 股行情与日 K provider、本地组合、数据源健康看板、14 类常驻监控告警与默认纸面的券商下单适配层均可用；监控与下单已接入东方财富真实行情，取价证据进入风控检查与审计链，真实数据演练记录见 [reports/live-trade-2026-11-27.md](reports/live-trade-2026-11-27.md)。新增超短线 / 短线 / 中长线三周期选股：候选池显式输入、真实日 K 驱动、逐因子证据链、缺因子重新归一化权重，CLI `screen` 与 Web 页签均可运行；未取得带出处的基本面数据时中长线只按价格序列排序并标为部分置信度。社区评测数据集与更丰富市场的数据源仍在共建。技能默认不启用，用 `--skills all` 或注册接口开启。真实券商下单接口需调用方自行注入持牌券商官方客户端，本仓库不内置任何券商协议或密钥，也从未发送真实资金委托。展示层已重构为分组侧边导航、Hero 总览、KPI 与能力矩阵、数据链路图、快速入口、可滚动表格、加载态与 Toast 反馈，并保留红涨绿跌与固定免责声明。新增标准库 SQLite 本地数据库：15 张表 + 3 个只读视图统一归档报告、证据链、行情、日 K、选股、告警、订单审计、反馈、组合与健康快照，`db` CLI 与 Web「本地数据库」页签支持幂等导入既有台账、只读 SQL 查询、全库导出与完整性检查；既有 JSON/JSONL 台账保持原样，导入只读不改动源文件，行情证据始终保留来源、时点与等级。
+见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.14（P0 + P1 + 七项内置技能 + 反馈自动同步 + 本地一体化工作台 + 资深交易员规则 + 常驻监控与受控下单 + 真实行情联动 + 展示层重构 + 三周期选股 + 本地数据库 + 本机行情入库）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、七个内置技能、反馈 issue 自动同步、A 股行情与日 K provider、本地组合、数据源健康看板、14 类常驻监控告警与默认纸面的券商下单适配层均可用；监控与下单已接入东方财富真实行情，取价证据进入风控检查与审计链，真实数据演练记录见 [reports/live-trade-2026-11-27.md](reports/live-trade-2026-11-27.md)。新增超短线 / 短线 / 中长线三周期选股：候选池显式输入、真实日 K 驱动、逐因子证据链、缺因子重新归一化权重，CLI `screen` 与 Web 页签均可运行；未取得带出处的基本面数据时中长线只按价格序列排序并标为部分置信度。社区评测数据集与更丰富市场的数据源仍在共建。技能默认不启用，用 `--skills all` 或注册接口开启。真实券商下单接口需调用方自行注入持牌券商官方客户端，本仓库不内置任何券商协议或密钥，也从未发送真实资金委托。展示层已重构为分组侧边导航、Hero 总览、KPI 与能力矩阵、数据链路图、快速入口、可滚动表格、加载态与 Toast 反馈，并保留红涨绿跌与固定免责声明。新增标准库 SQLite 本地数据库：15 张表 + 4 个只读视图统一归档报告、证据链、行情、日 K、选股、告警、订单审计、反馈、组合与健康快照，`db` CLI 与 Web「本地数据库」页签支持幂等导入既有台账、只读 SQL 查询、全库导出与完整性检查；既有 JSON/JSONL 台账保持原样，导入只读不改动源文件，行情证据始终保留来源、时点与等级。新增本机行情入库：`db import-kline` 把 `~/.openclaw/workspace/quant/data` 的 parquet 日 K 经去重 catalog 批量写入 `kline_bars`，实测导入 488.7 万行 / 5478 个代码（2022-01-04 ~ 2026-11-27）约 55 秒，重复导入新增 0 行；代码统一为 `sh/sz/bj` 前缀，`db normalize-kline` 可把历史裸 6 位代码合并为带前缀形式，`v_kline_coverage` 直接查看每个标的的覆盖区间与根数。
 
 ## 许可
 

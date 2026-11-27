@@ -88,8 +88,8 @@ class DatabaseSchemaTests(unittest.TestCase):
 
     def test_initialize_creates_tables_views_and_meta(self) -> None:
         tables = {item["name"]: item for item in self.db.tables()}
-        self.assertEqual(len(tables), 18)
-        self.assertEqual(sum(1 for item in tables.values() if item["kind"] == "view"), 3)
+        self.assertEqual(len(tables), 19)
+        self.assertEqual(sum(1 for item in tables.values() if item["kind"] == "view"), 4)
         for name in ("reports", "evidence", "quotes", "kline_bars", "alerts", "event_log"):
             self.assertIn(name, tables)
             self.assertTrue(tables[name]["columns"])
@@ -419,10 +419,10 @@ class DatabaseMaintenanceTests(unittest.TestCase):
         stats = self.db.stats()
         self.assertEqual(stats["schema_version"], "openalpha.database/v1")
         self.assertEqual(stats["table_count"], 15)
-        self.assertEqual(stats["view_count"], 3)
+        self.assertEqual(stats["view_count"], 4)
         self.assertTrue(stats["integrity"]["ok"])
         self.assertGreater(stats["size_bytes"], 0)
-        self.assertEqual(len(self.db.tables()), 18)
+        self.assertEqual(len(self.db.tables()), 19)
 
     def test_export_json(self) -> None:
         self.db.save_feedback({"id": "f1", "kind": "bug", "content": "x"})
@@ -474,7 +474,7 @@ class WebDatabaseApiTests(unittest.TestCase):
         self.assertEqual(payload["table_count"], 15)
         self.assertIn("event_log", payload["table_labels"])
         status, tables = self.app.api("GET", "/api/db/tables")
-        self.assertEqual(len(tables["items"]), 18)
+        self.assertEqual(len(tables["items"]), 19)
         status, events = self.app.api("GET", "/api/db/events?limit=5")
         self.assertTrue(events["enabled"])
         status, check = self.app.api("GET", "/api/db/check")
@@ -594,7 +594,7 @@ class CliDatabaseTests(unittest.TestCase):
         self.assertIn("已就绪", text)
         code, text = self._run("status")
         self.assertEqual(code, 0)
-        self.assertIn("结构版本 1", text)
+        self.assertIn("结构版本 2", text)
         code, text = self._run("tables")
         self.assertIn("event_log", text)
         output = io.StringIO()
