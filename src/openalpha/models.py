@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -32,6 +33,8 @@ class Evidence:
     metric: str | None = None
     quality: str = "unverified"
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    value: float | None = None
+    unit: str | None = None
     as_of_detail: AsOf | None = field(default=None, init=False, compare=False)
     as_of_error: str | None = field(default=None, init=False, compare=False)
 
@@ -42,6 +45,8 @@ class Evidence:
             raise ValueError("Evidence.source 不能为空：禁止无来源数据进入报告")
         if self.quality not in SOURCE_QUALITY:
             raise ValueError(f"未知来源质量等级: {self.quality}")
+        if self.value is not None and not math.isfinite(self.value):
+            raise ValueError("Evidence.value 必须是有限数")
         detail, error = try_parse_as_of(self.as_of)
         object.__setattr__(self, "as_of_detail", detail)
         object.__setattr__(self, "as_of_error", error)
@@ -62,6 +67,8 @@ class Evidence:
             ),
             "as_of_error": self.as_of_error,
             "metric": self.metric,
+            "value": self.value,
+            "unit": self.unit,
             "quality": self.quality,
             "citation": self.citation,
         }
@@ -93,6 +100,7 @@ class Report:
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
     disclaimer: str = DISCLAIMER
+    conflicts: list[dict[str, object]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -100,6 +108,7 @@ class Report:
             "question": self.question,
             "generated_at": self.generated_at,
             "findings": [finding.to_dict() for finding in self.findings],
+            "conflicts": [dict(item) for item in self.conflicts],
             "gaps": list(self.gaps),
             "flags": list(self.flags),
             "disclaimer": self.disclaimer,

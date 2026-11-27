@@ -95,6 +95,8 @@ class CalculatorTool:
                     as_of=as_of,
                     metric=metric,
                     quality="unverified",
+                    value=value * 100 if unit == "%" else value,
+                    unit=unit,
                 )
             )
         return evidence

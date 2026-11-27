@@ -25,6 +25,12 @@ def render_markdown(report: Report) -> str:
     else:
         lines.append("_无可用结论。_")
 
+    lines.extend(["", "## 证据分歧"])
+    if report.conflicts:
+        lines.extend(f"- {conflict.get('note', '')}" for conflict in report.conflicts)
+    else:
+        lines.append("- 无")
+
     lines.extend(["", "## 数据缺口"])
     if report.gaps:
         lines.extend(f"- {gap}" for gap in report.gaps)

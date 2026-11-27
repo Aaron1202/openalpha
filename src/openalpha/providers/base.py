@@ -13,6 +13,8 @@ class DataUnavailable(RuntimeError):
 
 class MarketDataProvider(Protocol):
     name: str
+    #: 该 provider 产出的证据等级。unverified 专用于调用方输入/本地计算。
+    quality: str
 
     def fetch(self, ticker: str) -> list[Evidence]:
         """返回带来源和时点的证据；无数据时应抛出 DataUnavailable。"""

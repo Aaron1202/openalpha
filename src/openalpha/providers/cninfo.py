@@ -60,6 +60,7 @@ class CNInfoAnnouncementProvider:
     """
 
     name = "cninfo_announcement"
+    quality = "primary"
 
     def __init__(
         self,

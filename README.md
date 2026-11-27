@@ -17,7 +17,8 @@
 1. **不编造数据**：数据源未覆盖时输出数据缺口，绝不生成"看起来合理"的数字。
 2. **可追溯**：每个进入报告的数字都必须带来源、时点和来源等级（一手/非一手/未核实）。
 3. **时点有口径**：`as_of` 会被结构化为区间与精度，校验日期合法性、交易日状态与财年边界；无法结构化的时点会被显式标记。
-4. **强制免责声明**：报告始终附加免责声明；含买卖、仓位类表述时额外审计标记。
+4. **分歧不隐藏**：同一指标、同一时点出现不同数值时列出全部取值与来源，不静默挑选其一。
+5. **强制免责声明**：报告始终附加免责声明；含买卖、仓位类表述时额外审计标记。
 
 这些不是文档建议，而是写在 `models.py` / `asof.py` / `audit.py` 里的运行时约束。
 
@@ -50,7 +51,9 @@ python3 -m openalpha.cli feedback-add --kind correction \
 python3 -m openalpha.cli issue-body <反馈ID>
 ```
 
-演示输出不会包含任何虚构行情数据：行情工具在没有配置 provider 时会明确报告"当前数据源未覆盖"。接入 `--provider cninfo` 后，公告标题、披露日期和 PDF 原文链接全部来自巨潮资讯网；`--json` 输出 `openalpha.report/v1` 证据链，包含每条 Evidence 的 id、来源、时点和来源等级。
+演示输出不会包含任何虚构行情数据：行情工具在没有配置 provider 时会明确报告"当前数据源未覆盖"。接入 `--provider cninfo` 后，公告标题、披露日期和 PDF 原文链接全部来自巨潮资讯网；`--json` 输出 `openalpha.report/v1` 证据链，包含每条 Evidence 的 id、来源、结构化时点、数值、来源等级，以及 `conflicts`（证据分歧）字段。
+
+Provider 必须声明 `quality` 契约（仅 `primary` / `secondary`），提交时由 `python3 scripts/check_quality_contract.py` 静态检查，CI 与 PR 模板均强制。
 
 ## 项目结构
 
@@ -62,10 +65,11 @@ src/openalpha/
   asof.py            # 时点结构化解析（日期/月/季度/半年/年/区间）
   calendar.py        # 交易日历协议与周末校验实现
   fiscal.py          # 可配置财年与对齐检查
-  analysis/          # 综合器、发布前审计、Markdown/JSON 渲染
+  analysis/          # 综合器、冲突检测、发布前审计、Markdown/JSON 渲染
   tools/             # 计算器、本地笔记检索、行情工具
-  providers/         # 数据源协议（具体实现由社区贡献）
+  providers/         # 数据源协议、来源等级契约（具体实现由社区贡献）
   feedback/          # 结构化反馈台账与 issue 导出
+scripts/             # 来源等级静态契约检查
 .github/             # issue 模板、PR 模板、CI
 docs/                # 架构、插件指南、数据规范
 ```
@@ -78,7 +82,7 @@ docs/                # 架构、插件指南、数据规范
 
 ## 路线图
 
-见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.3（P0 + P1 时点结构化）**：一手公告 provider、机器可读证据链、LLM 综合器插件和时点结构化校验已可用；行情 provider、多来源冲突检测与回测框架等待社区共建。
+见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.3（P0 + P1 全部完成）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测和来源等级契约均已可用；行情 provider、评测数据集与回测框架等待社区共建。
 
 ## 许可
 

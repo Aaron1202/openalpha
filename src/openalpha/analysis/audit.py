@@ -65,6 +65,8 @@ def audit(
             _check_as_of(item, flags, calendar_obj, fiscal_obj)
             if item.quality == "unverified":
                 flags.append(f"证据来自未核实输入：{item.source}")
+    for conflict in report.conflicts:
+        flags.append(f"证据分歧：{conflict.get('note', '')}")
     if any(ADVICE_PATTERN.search(f.statement) for f in report.findings):
         flags.append("报告包含操作类表述，已强制附加免责声明")
     # 保序去重

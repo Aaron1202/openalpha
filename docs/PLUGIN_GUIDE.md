@@ -57,6 +57,7 @@ from openalpha.providers.base import DataUnavailable
 
 class AnnouncementProvider:
     name = "announcement-api"
+    quality = "primary"  # 必填契约：仅 primary / secondary
 
     def fetch(self, ticker):
         response = call_official_api(ticker)  # 真实数据源
@@ -75,6 +76,9 @@ class AnnouncementProvider:
 
 注意：
 
+- 必须声明 `quality` 类属性，且返回证据的等级与声明一致；`unverified` 仅供调用方输入与本地计算，provider 不得使用。
+- 提交前运行 `python3 scripts/check_quality_contract.py`，CI 与 PR 模板会强制该检查。
+- 若提供结构化数值，写入 `Evidence(value=..., unit=...)` 而非只写进 `statement`；同指标同时点出现不同取值时，Agent 会输出「证据分歧」而不会静默取值。
 - 不要写 `return [Evidence(statement="PE=20", source="估算")]` 这类占位实现。
 - 不要在同一 provider 里混用不同口径的财年与自然年数据；如果必须混用，拆成两条 Evidence 并分别标注。
 - 网络异常、限流、字段缺失统一抛 `DataUnavailable`，由 Agent 记入 `report.gaps`。

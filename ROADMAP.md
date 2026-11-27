@@ -44,10 +44,10 @@
 - 报告输出机器可读 provenance（JSON），把 Evidence 链导出而不只是 Markdown
 - LLM 综合器插件：在保留 `audit()` 链的前提下做跨证据归纳
 
-**P1 · 让证据更可信**
+**P1 · 让证据更可信（全部完成）**
 - [x] `as_of` 结构化：解析日期/月/季度/半年/年/区间，拦截非法日期；交易日历（周末 + 可注入节假日）与财年边界对齐检查；JSON 输出 `as_of_structured`
-- [ ] 证据冲突检测：同一指标多来源不一致时显式标注分歧，而不是静默选一个
-- [ ] 来源等级校验：把 `quality` 的赋值纳入 provider 契约与 PR 检查
+- [x] 证据冲突检测：同一指标、同一时点的不同数值显式列出，写入报告章节、结论 caveat、JSON `conflicts` 与审计标记
+- [x] 来源等级校验：provider 声明 `quality` 契约，运行时校验 + AST 静态检查 + CI/PR 强制
 
 ### P1 时点结构化交付记录（2026-11-27）
 
@@ -55,6 +55,13 @@
 - `audit()` 对无法结构化、价格类非交易日、财年边界/口径不一致分别打标；`--strict-as-of` 可在入口直接拒绝非法时点。
 - 法定节假日不内置，需通过 `--holidays` 注入权威数据；默认只做确定的周末校验，避免编造日历数据。
 - 测试由 24 项增至 47 项；真实巨潮公告接入后，披露日期同样带结构化时点。
+
+### P1 分歧检测与来源等级交付记录（2026-11-27）
+
+- `Evidence` 增加可选 `value` / `unit`，计算器写入结构化数值；`analysis/conflicts.py` 按指标 + 时点区间分组，超出容差时输出 `Conflict`，绝不静默取一个值。
+- `Report.conflicts` 进入 JSON 与 Markdown「证据分歧」章节；相关结论自动追加 caveat；审计增加「证据分歧」标记。
+- `MarketDataProvider` 协议声明 `quality`；`providers/contract.py` 在运行时校验声明与证据一致，禁止 provider 产出 `unverified`；`scripts/check_quality_contract.py` 做 AST 静态检查并接入 CI 与 PR 模板。
+- 测试由 47 项增至 60 项；真实 provider 运行时未产生误报，静态检查通过。
 
 **P2 · 让社区协作自动化**
 - GitHub Action 把反馈 issue 同步进 JSONL，并用状态标签驱动关闭

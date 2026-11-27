@@ -17,6 +17,8 @@
 - [ ] 新数字均带来源与时点
 - [ ] 未编造数据；数据缺失时报告缺口
 - [ ] 来源等级已标注，非一手来源写明"需核实原文"
+- [ ] 新增 provider 声明了 `quality` 契约（仅 primary / secondary），且 `python3 scripts/check_quality_contract.py` 通过
+- [ ] 结构化数值写入 Evidence.value；同一指标多来源不一致时未静默取值
 - [ ] 未修改免责声明
 - [ ] 已同步更新 `docs/DATA_POLICY.md`（如涉及数据口径）
 

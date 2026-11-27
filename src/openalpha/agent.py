@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from typing import Any, Callable, Sequence
 
-from .analysis import audit, synthesize
+from .analysis import audit, detect_conflicts, synthesize
 from .asof import try_parse_as_of
 from .calendar import TradingCalendar
 from .fiscal import FiscalCalendar
 from .models import Evidence, Report
 from .providers.base import DataUnavailable, MarketDataProvider
+from .providers.contract import validate_provider_quality
 from .registry import Registry
 from .tools import CalculatorTool, LocalNotesTool, MarketDataTool
 
@@ -74,7 +75,13 @@ class ResearchAgent:
         market = self.registry.get_tool("market_data")
         if ticker and market is not None:
             try:
-                evidence.extend(market.run(ticker=ticker))
+                market_evidence = market.run(ticker=ticker)
+                evidence.extend(market_evidence)
+                gaps.extend(
+                    validate_provider_quality(
+                        getattr(market, "provider", None), market_evidence
+                    )
+                )
             except DataUnavailable as exc:
                 gaps.append(f"{ticker}：{exc}")
 
@@ -91,11 +98,24 @@ class ResearchAgent:
             except Exception as exc:  # 单个技能失败不应毁掉整份报告
                 gaps.append(f"技能 {name} 执行失败：{exc}")
 
+        conflicts = detect_conflicts(evidence)
         findings, synth_gaps = self.synthesizer(question, evidence, gaps)
+        conflict_ids = {
+            item.evidence_id
+            for conflict in conflicts
+            for item in conflict.observations
+        }
+        for finding in findings:
+            if any(item.id in conflict_ids for item in finding.evidence):
+                note = "该指标存在多值分歧，详见「证据分歧」章节"
+                finding.caveat = (
+                    f"{finding.caveat}；{note}" if finding.caveat else note
+                )
         report = Report(
             question=question,
             findings=list(findings),
             gaps=list(synth_gaps),
+            conflicts=[conflict.to_dict() for conflict in conflicts],
         )
         report.flags = audit(
             report,
