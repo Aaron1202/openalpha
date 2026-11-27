@@ -15,7 +15,17 @@ Registry ──► Tool: local_notes    （社区笔记，标注为二次来源�
 Evidence[] ──► Synthesizer ──► Finding[] + gaps[]
         │
         ▼
-Report ──► audit() ──► render_markdown() ──► 最终报告
+Report ──► audit() ──► render_markdown() / render_json() ──► 报告
+                    └─► Web API (/api/research) ──► 本地工作台
+```
+
+本地工作台的数据流不另起一套计算链：
+
+```text
+浏览器 ──► WebApp API ──► ResearchAgent / quant.analyze / EastmoneyQuoteProvider
+       ◄── JSON（证据链 / 缺口 / 来源时点 / 免责声明）
+组合估值 ──► PortfolioStore（本地持仓） + 行情 provider（仅取价，不落盘）
+健康看板 ──► HealthTracker（记录本进程最近一次真实调用）
 ```
 
 ## 关键约束
@@ -33,7 +43,9 @@ Report ──► audit() ──► render_markdown() ──► 最终报告
 | 数据源 | `openalpha.providers.base.MarketDataProvider` | 传入 `MarketDataTool(provider)` |
 | 技能 | `openalpha.skills.base.Skill` | `registry.register_skill()` 或 entry point `openalpha.skills` |
 | 综合器 | `Synthesizer` 可调用对象 | `ResearchAgent(registry, synthesizer=...)` |
-| 反馈导出 | `FeedbackStore` / `render_issue()` | CLI 或自定义 CI |
+| 反馈导出 | `FeedbackStore` / `render_issue()` | CLI、自定义 CI 或 Web 工作台 |
+| 行情数据源 | `openalpha.providers.base.MarketDataProvider` | 传入 `MarketDataTool` 或工作台 quote provider |
+| Web API | `openalpha.web.server.WebApp` | `/api/*` 路由，静态前端在 `web/static/` |
 
 ## 反馈闭环
 

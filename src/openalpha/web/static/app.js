@@ -1,0 +1,433 @@
+'use strict';
+
+var METRICS = [
+  'cumulative_return', 'annualized_return', 'volatility', 'max_drawdown',
+  'var', 'cvar', 'sharpe', 'sortino', 'calmar',
+  'sma', 'ema', 'rsi', 'macd', 'bollinger'
+];
+var LABELS = {
+  cumulative_return: '累计收益率', annualized_return: '年化收益率',
+  volatility: '年化波动率', max_drawdown: '最大回撤',
+  var: '历史模拟 VaR', cvar: '历史模拟 CVaR',
+  sharpe: '夏普比率', sortino: '索提诺比率', calmar: '卡玛比率',
+  sma: 'SMA', ema: 'EMA', rsi: 'RSI', macd: 'MACD', bollinger: '布林带'
+};
+
+function $(id) { return document.getElementById(id); }
+
+function esc(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+  });
+}
+
+function fmt(value, digits) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  return value.toFixed(digits == null ? 2 : digits);
+}
+
+function setHTML(id, html) { $(id).innerHTML = html; }
+
+function showError(id, err) {
+  var msg = err && err.message ? err.message : String(err);
+  setHTML(id, '<div class="error">' + esc(msg) + '</div>');
+}
+
+async function api(path, options) {
+  var opts = options || {};
+  var response = await fetch(path, {
+    method: opts.method || 'GET',
+    headers: opts.body ? { 'Content-Type': 'application/json' } : {},
+    body: opts.body
+  });
+  var data;
+  try { data = await response.json(); } catch (e) { throw new Error('服务返回了非 JSON 内容'); }
+  if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+  return data;
+}
+
+function listBlock(title, items, tagClass) {
+  if (!items || !items.length) return '';
+  var body = items.map(function (item) {
+    return '<li>' + esc(typeof item === 'string' ? item : (item.note || item.statement || JSON.stringify(item))) + '</li>';
+  }).join('');
+  return '<h3>' + esc(title) + '</h3><ul class="plain-list ' + (tagClass || '') + '">' + body + '</ul>';
+}
+
+function renderReport(report) {
+  var html = '<div class="card"><h2>' + esc(report.question) + '</h2>';
+  html += '<p class="hint">' + esc(report.schema_version) + ' · 生成于 ' + esc(report.generated_at) + '</p>';
+  var findings = report.findings || [];
+  if (findings.length) {
+    html += '<h3>结论与证据</h3>';
+    findings.forEach(function (finding) {
+      html += '<div class="finding"><div class="statement">' + esc(finding.statement) + '</div>';
+      if (finding.caveat) html += '<p class="hint">注意：' + esc(finding.caveat) + '</p>';
+      html += '<ul class="evidence-list">';
+      (finding.evidence || []).forEach(function (ev) {
+        var value = ev.value == null ? '' : ' · 数值 ' + esc(ev.value) + (ev.unit ? esc(ev.unit) : '');
+        html += '<li>' + esc(ev.statement) + value + '<br><span class="tag">' + esc(ev.citation) + '</span>' +
+          '<span class="tag">' + esc(ev.quality) + '</span></li>';
+      });
+      html += '</ul></div>';
+    });
+  } else {
+    html += '<div class="notice">没有可输出的结论。请查看下方数据缺口，不要自行补数。</div>';
+  }
+  html += listBlock('数据缺口', report.gaps);
+  html += listBlock('审计标记', report.flags);
+  html += listBlock('证据分歧', report.conflicts);
+  html += '<p class="disclaimer-text">' + esc(report.disclaimer) + '</p></div>';
+  setHTML('research-result', html);
+}
+
+function drawLine(values) {
+  if (!Array.isArray(values) || values.length < 2) return '';
+  var nums = values.map(Number).filter(function (n) { return Number.isFinite(n); });
+  if (nums.length < 2) return '';
+  var width = 680, height = 220, pad = 28;
+  var min = Math.min.apply(null, nums), max = Math.max.apply(null, nums);
+  var span = max - min || 1;
+  var points = nums.map(function (value, index) {
+    var x = pad + index * (width - 2 * pad) / (nums.length - 1);
+    var y = height - pad - (value - min) / span * (height - 2 * pad);
+    return x.toFixed(1) + ',' + y.toFixed(1);
+  }).join(' ');
+  var base = height - pad;
+  return '<div class="chart-box"><svg viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="价格序列折线图">' +
+    '<line x1="' + pad + '" y1="' + base + '" x2="' + (width - pad) + '" y2="' + base + '" stroke="#e3e6ec"/>' +
+    '<polyline fill="none" stroke="#1f4e79" stroke-width="2" points="' + points + '"/>' +
+    '<text x="' + pad + '" y="18" fill="#6b7280" font-size="11">输入序列走势（' + nums.length + ' 个点）</text>' +
+    '</svg></div>';
+}
+
+function renderQuant(data) {
+  var results = data.results || [];
+  var html = '<div class="card"><h2>量化结果</h2>';
+  html += '<p class="hint">来源：' + esc(data.source) + ' · 时点：' + esc(data.as_of || '未标注') +
+    ' · 等级：' + esc(data.quality) + '</p>';
+  if (results.length) {
+    html += '<div class="grid cards">';
+    results.forEach(function (item) {
+      var cls = item.value > 0 ? 'up' : (item.value < 0 ? 'down' : '');
+      html += '<div class="metric-card"><div class="metric-label">' + esc(item.label) + '</div>' +
+        '<div class="metric-value ' + cls + '">' + fmt(item.value) + (item.unit ? ' ' + esc(item.unit) : '') + '</div>' +
+        '<div class="metric-detail">' + esc(item.detail || item.metric) + '</div></div>';
+    });
+    html += '</div>';
+  } else {
+    html += '<div class="notice">没有可计算指标，请检查输入与数据缺口。</div>';
+  }
+  html += listBlock('数据缺口', data.gaps);
+  html += '<p class="disclaimer-text">' + esc(data.disclaimer) + '</p></div>';
+  setHTML('quant-result', html);
+
+  var chart = '';
+  if ($('quant-input-type').value === 'prices') {
+    try { chart = drawLine(JSON.parse($('quant-prices').value)); } catch (e) { chart = ''; }
+  }
+  if (chart) $('quant-result').insertAdjacentHTML('beforeend', chart);
+}
+
+function renderQuote(data) {
+  if (!data.quote) {
+    setHTML('quote-result', '<div class="notice">未取得行情：' +
+      esc((data.gaps || []).join('；')) + '</div>');
+    return;
+  }
+  var quote = data.quote;
+  var change = quote.change_percent;
+  var cls = change == null ? '' : (change > 0 ? 'up' : (change < 0 ? 'down' : ''));
+  var changeText = change == null ? '' : '<div class="' + cls + '">' + fmt(change * 100) + '%</div>';
+  setHTML('quote-result', '<div class="card"><div class="price-big ' + cls + '">¥ ' + fmt(quote.price) + '</div>' +
+    changeText + '<p class="hint">' + esc(quote.citation) + '</p>' +
+    '<p class="hint">' + esc(quote.source) + ' · ' + esc(quote.observed_at || quote.as_of) + '</p>' +
+    '<p class="disclaimer-text">' + esc(data.disclaimer) + '</p></div>');
+}
+
+function renderPortfolios(items) {
+  var select = $('holding-portfolio');
+  select.innerHTML = items.length
+    ? items.map(function (item) {
+        return '<option value="' + esc(item.id) + '">' + esc(item.name) + '（' + esc(item.id) + '）</option>';
+      }).join('')
+    : '<option value="">请先创建组合</option>';
+  var html = '<table><thead><tr><th>组合</th><th>现金</th><th>持仓数</th><th>操作</th></tr></thead><tbody>';
+  if (!items.length) {
+    html += '<tr><td colspan="4">暂无组合</td></tr>';
+  }
+  items.forEach(function (item) {
+    html += '<tr><td>' + esc(item.name) + '<br><span class="hint">' + esc(item.id) + '</span></td>' +
+      '<td>¥ ' + fmt(item.cash) + '</td><td>' + (item.holdings || []).length + '</td>' +
+      '<td><button data-val="' + esc(item.id) + '">估值</button> ' +
+      '<button class="danger" data-del="' + esc(item.id) + '">删除</button></td></tr>';
+  });
+  html += '</tbody></table>';
+  setHTML('portfolio-list', html);
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-val]'), function (btn) {
+    btn.addEventListener('click', function () { loadValuation(btn.getAttribute('data-val')); });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-del]'), function (btn) {
+    btn.addEventListener('click', async function () {
+      try {
+        await api('/api/portfolios/' + encodeURIComponent(btn.getAttribute('data-del')), { method: 'DELETE' });
+        await loadPortfolios();
+      } catch (err) { showError('holding-result', err); }
+    });
+  });
+}
+
+function renderValuation(data) {
+  var rows = data.holdings || [];
+  var html = '<div class="card"><h2>组合估值：' + esc(data.name) + '</h2>';
+  html += '<div class="grid cards">' +
+    '<div class="metric-card"><div class="metric-label">总资产</div><div class="metric-value">¥ ' + fmt(data.total_asset) + '</div></div>' +
+    '<div class="metric-card"><div class="metric-label">持仓市值</div><div class="metric-value">¥ ' + fmt(data.market_value) + '</div></div>' +
+    '<div class="metric-card"><div class="metric-label">浮动盈亏</div><div class="metric-value ' +
+      (data.unrealized_pnl > 0 ? 'up' : (data.unrealized_pnl < 0 ? 'down' : '')) + '">¥ ' + fmt(data.unrealized_pnl) + '</div></div>' +
+    '<div class="metric-card"><div class="metric-label">现金</div><div class="metric-value">¥ ' + fmt(data.cash) + '</div></div></div>';
+  html += '<table><thead><tr><th>代码</th><th>数量</th><th>成本</th><th>最新价</th><th>市值</th><th>盈亏</th><th>来源 / 时点</th></tr></thead><tbody>';
+  rows.forEach(function (row) {
+    html += '<tr><td>' + esc(row.ticker) + '</td><td>' + fmt(row.quantity, 4) + '</td><td>' + fmt(row.cost) + '</td>' +
+      '<td>' + (row.price == null ? '—' : fmt(row.price)) + '</td><td>' + (row.market_value == null ? '—' : fmt(row.market_value)) + '</td>' +
+      '<td class="' + (row.pnl > 0 ? 'up' : (row.pnl < 0 ? 'down' : '')) + '">' + (row.pnl == null ? '—' : fmt(row.pnl)) + '</td>' +
+      '<td>' + esc(row.source || '数据缺口') + '<br><span class="hint">' + esc(row.as_of || '') + '</span></td></tr>';
+  });
+  html += '</tbody></table>';
+  html += listBlock('数据缺口', data.gaps);
+  html += '<p class="disclaimer-text">' + esc(data.disclaimer) + '</p></div>';
+  setHTML('valuation-result', html);
+}
+
+function renderHealth(data) {
+  var items = data.items || [];
+  var html = '<table><thead><tr><th>名称</th><th>类型</th><th>状态</th><th>调用 / 失败</th><th>最近耗时</th><th>最近检查</th><th>说明</th></tr></thead><tbody>';
+  items.forEach(function (item) {
+    var tagClass = item.status === 'ok' ? 'ok' : (item.status === 'error' ? 'error' : '');
+    html += '<tr><td>' + esc(item.name) + '</td><td>' + esc(item.kind) + '</td>' +
+      '<td><span class="tag ' + tagClass + '">' + esc(item.status) + '</span></td>' +
+      '<td>' + item.calls + ' / ' + item.failures + '</td><td>' +
+      (item.latency_ms == null ? '—' : fmt(item.latency_ms, 1) + ' ms') + '</td>' +
+      '<td>' + esc(item.last_checked || '未调用') + '</td><td>' + esc(item.detail || '—') + '</td></tr>';
+  });
+  html += '</tbody></table>';
+  setHTML('health-table', html);
+}
+
+function renderFeedback(items) {
+  var html = '<table><thead><tr><th>ID</th><th>类型</th><th>状态</th><th>内容</th><th>提交者</th><th>操作</th></tr></thead><tbody>';
+  if (!items.length) html += '<tr><td colspan="6">暂无反馈</td></tr>';
+  items.forEach(function (item) {
+    html += '<tr><td>' + esc(item.id) + '</td><td>' + esc(item.kind) + '</td><td>' + esc(item.status) + '</td>' +
+      '<td>' + esc(item.content) + '<br><span class="hint">' + esc(item.target || '') + '</span></td>' +
+      '<td>' + esc(item.reporter) + '</td><td><select data-status="' + esc(item.id) + '">' +
+      ['open', 'triaged', 'accepted', 'rejected', 'fixed'].map(function (status) {
+        return '<option value="' + status + '"' + (status === item.status ? ' selected' : '') + '>' + status + '</option>';
+      }).join('') + '</select> <button data-issue="' + esc(item.id) + '">issue 正文</button></td></tr>';
+  });
+  html += '</tbody></table>';
+  setHTML('feedback-list', html);
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-status]'), function (select) {
+    select.addEventListener('change', async function () {
+      try {
+        await api('/api/feedback/' + encodeURIComponent(select.getAttribute('data-status')) + '/status', {
+          method: 'POST', body: JSON.stringify({ status: select.value })
+        });
+      } catch (err) { showError('feedback-list', err); }
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-issue]'), function (btn) {
+    btn.addEventListener('click', async function () {
+      try {
+        var data = await api('/api/feedback/' + encodeURIComponent(btn.getAttribute('data-issue')) + '/issue-body');
+        setHTML('issue-body-result', '<div class="card"><h2>GitHub issue 正文</h2><pre class="body">' +
+          esc(data.body) + '</pre></div>');
+      } catch (err) { showError('issue-body-result', err); }
+    });
+  });
+}
+
+async function loadOverview() {
+  try {
+    var data = await api('/api/overview');
+    $('version-badge').textContent = 'v' + data.version;
+    $('global-disclaimer').textContent = data.disclaimer;
+    var cards = [
+      ['内置技能', data.counts.skills], ['反馈条目', data.counts.feedback],
+      ['本地组合', data.counts.portfolios], ['健康调用', data.health_summary.ok + data.health_summary.error]
+    ];
+    setHTML('overview-cards', cards.map(function (card) {
+      return '<div class="metric-card"><div class="metric-label">' + esc(card[0]) +
+        '</div><div class="metric-value">' + esc(card[1]) + '</div></div>';
+    }).join(''));
+    setHTML('overview-capabilities', data.capabilities.map(function (cap) {
+      return '<li>' + esc(cap) + '</li>';
+    }).join(''));
+  } catch (err) { showError('overview-cards', err); }
+}
+
+async function loadHealth() {
+  try { renderHealth(await api('/api/health')); } catch (err) { showError('health-table', err); }
+}
+
+async function loadPortfolios() {
+  try {
+    var data = await api('/api/portfolios');
+    renderPortfolios(data.items || []);
+  } catch (err) { showError('portfolio-list', err); }
+}
+
+async function loadValuation(id) {
+  try {
+    setHTML('valuation-result', '<div class="notice">正在取价估值…</div>');
+    renderValuation(await api('/api/portfolios/' + encodeURIComponent(id) + '/valuation'));
+    await loadHealth();
+  } catch (err) { showError('valuation-result', err); }
+}
+
+async function loadFeedback() {
+  try {
+    var data = await api('/api/feedback');
+    renderFeedback(data.items || []);
+  } catch (err) { showError('feedback-list', err); }
+}
+
+function bindEvents() {
+  Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (btn) {
+    btn.addEventListener('click', function () {
+      Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
+        tab.classList.remove('active');
+      });
+      Array.prototype.forEach.call(document.querySelectorAll('.panel'), function (panel) {
+        panel.classList.remove('active');
+      });
+      btn.classList.add('active');
+      $('tab-' + btn.getAttribute('data-tab')).classList.add('active');
+    });
+  });
+
+  setHTML('quant-indicators', METRICS.map(function (name) {
+    return '<label><input type="checkbox" class="qmetric" value="' + name + '"> ' + esc(LABELS[name]) + '</label>';
+  }).join(''));
+
+  $('research-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    try {
+      setHTML('research-result', '<div class="notice">正在生成报告…</div>');
+      var payload = {
+        question: $('research-question').value,
+        as_of: $('research-as-of').value || null,
+        ticker: $('research-ticker').value || null,
+        provider: $('research-provider').value,
+        skills: $('research-skills').value,
+        report_type: $('research-report-type').value || null,
+        note_keywords: $('research-keywords').value,
+        strict_as_of: $('research-strict').checked,
+        numbers: $('research-numbers').value.trim() || null
+      };
+      renderReport(await api('/api/research', { method: 'POST', body: JSON.stringify(payload) }));
+      await loadHealth();
+    } catch (err) { showError('research-result', err); }
+  });
+
+  $('quant-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    try {
+      var selected = Array.prototype.slice.call(document.querySelectorAll('.qmetric:checked'))
+        .map(function (box) { return box.value; });
+      var seriesKey = $('quant-input-type').value;
+      var series = JSON.parse($(seriesKey === 'prices' ? 'quant-prices' : 'quant-prices').value);
+      var payload = {
+        source: $('quant-source').value,
+        as_of: $('quant-as-of').value || null,
+        indicators: selected.length ? selected : null,
+        params: JSON.parse($('quant-params').value || '{}')
+      };
+      payload[seriesKey] = series;
+      setHTML('quant-result', '<div class="notice">正在计算…</div>');
+      renderQuant(await api('/api/quant', { method: 'POST', body: JSON.stringify(payload) }));
+    } catch (err) { showError('quant-result', err); }
+  });
+
+  $('quote-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    try {
+      setHTML('quote-result', '<div class="notice">正在查询行情…</div>');
+      renderQuote(await api('/api/quote?ticker=' + encodeURIComponent($('quote-ticker').value)));
+      await loadHealth();
+    } catch (err) { showError('quote-result', err); }
+  });
+
+  $('portfolio-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    try {
+      var data = await api('/api/portfolios', {
+        method: 'POST',
+        body: JSON.stringify({ name: $('portfolio-name').value, cash: Number($('portfolio-cash').value || 0) })
+      });
+      setHTML('portfolio-create-result', '<div class="notice">已创建组合 ' + esc(data.item.id) + '</div>');
+      await loadPortfolios();
+    } catch (err) { showError('portfolio-create-result', err); }
+  });
+
+  $('holding-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    try {
+      var id = $('holding-portfolio').value;
+      if (!id) throw new Error('请先创建组合');
+      await api('/api/portfolios/' + encodeURIComponent(id) + '/holdings', {
+        method: 'POST',
+        body: JSON.stringify({
+          ticker: $('holding-ticker').value,
+          quantity: Number($('holding-quantity').value),
+          cost: Number($('holding-cost').value)
+        })
+      });
+      setHTML('holding-result', '<div class="notice">持仓已保存；估值时才会请求行情。</div>');
+      await loadPortfolios();
+    } catch (err) { showError('holding-result', err); }
+  });
+
+  $('health-refresh').addEventListener('click', loadHealth);
+  $('feedback-refresh').addEventListener('click', loadFeedback);
+
+  $('feedback-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    try {
+      var data = await api('/api/feedback', {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: $('feedback-kind').value,
+          reporter: $('feedback-reporter').value,
+          target: $('feedback-target').value,
+          content: $('feedback-content').value
+        })
+      });
+      setHTML('feedback-add-result', '<div class="notice">已记录 ' + esc(data.item.id) + '</div>');
+      await loadFeedback();
+    } catch (err) { showError('feedback-add-result', err); }
+  });
+
+  $('sync-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    try {
+      var issue = JSON.parse($('sync-issue').value);
+      var data = await api('/api/feedback/sync', {
+        method: 'POST',
+        body: JSON.stringify({ issue: issue, event: $('sync-event').value })
+      });
+      setHTML('sync-result', '<div class="notice">' + esc(data.action) + '：' + esc(data.detail) + '</div>');
+      await loadFeedback();
+    } catch (err) { showError('sync-result', err); }
+  });
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+  bindEvents();
+  loadOverview();
+  loadHealth();
+  loadPortfolios();
+  loadFeedback();
+});
