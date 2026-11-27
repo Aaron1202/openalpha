@@ -1,5 +1,12 @@
 from .audit import audit
-from .report import render_markdown
+from .llm_synthesizer import LLMSynthesizer
+from .report import render_json, render_markdown
 from .synthesizer import synthesize
 
-__all__ = ["audit", "render_markdown", "synthesize"]
+__all__ = [
+    "audit",
+    "LLMSynthesizer",
+    "render_json",
+    "render_markdown",
+    "synthesize",
+]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -28,6 +29,7 @@ class Evidence:
     as_of: str | None = None
     metric: str | None = None
     quality: str = "unverified"
+    id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
 
     def __post_init__(self) -> None:
         if not self.statement.strip():
@@ -42,6 +44,17 @@ class Evidence:
         as_of = self.as_of or "时点缺失"
         return f"{self.source}（{as_of}，{QUALITY_LABEL[self.quality]}）"
 
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "statement": self.statement,
+            "source": self.source,
+            "as_of": self.as_of,
+            "metric": self.metric,
+            "quality": self.quality,
+            "citation": self.citation,
+        }
+
 
 @dataclass
 class Finding:
@@ -50,6 +63,13 @@ class Finding:
     statement: str
     evidence: list[Evidence] = field(default_factory=list)
     caveat: str | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "statement": self.statement,
+            "evidence": [item.to_dict() for item in self.evidence],
+            "caveat": self.caveat,
+        }
 
 
 @dataclass
@@ -62,3 +82,14 @@ class Report:
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
     disclaimer: str = DISCLAIMER
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": "openalpha.report/v1",
+            "question": self.question,
+            "generated_at": self.generated_at,
+            "findings": [finding.to_dict() for finding in self.findings],
+            "gaps": list(self.gaps),
+            "flags": list(self.flags),
+            "disclaimer": self.disclaimer,
+        }

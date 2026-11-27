@@ -96,6 +96,50 @@ class MyTool:
         ]
 ```
 
+## 内置一手数据源：巨潮资讯公告
+
+`CNInfoAnnouncementProvider` 已实现对巨潮资讯网（证监会指定披露平台）的公告检索，返回带 PDF 原文链接和披露日期的 `primary` 证据：
+
+```python
+from openalpha.agent import ResearchAgent, create_default_registry
+from openalpha.providers import CNInfoAnnouncementProvider
+
+registry = create_default_registry(
+    provider=CNInfoAnnouncementProvider(report_type="annual")
+)
+report = ResearchAgent(registry).run("公告梳理", ticker="600519")
+```
+
+CLI 用法：
+
+```bash
+python3 -m openalpha.cli research "公告梳理" --provider cninfo --ticker 600519
+python3 -m openalpha.cli research "年报梳理" --provider cninfo --ticker 600519 \
+  --report-type annual --json
+```
+
+`report_type` 支持 `annual` / `semiannual` / `quarterly`；非 A 股代码或接口无数据时统一报数据缺口，不会补占位数字。
+
+## 使用 LLM 综合器
+
+`LLMSynthesizer` 接收任意「prompt 字符串 → 字符串」的 LLM callable，只允许引用已存在的 Evidence ID；无有效证据的结论会被丢弃，最终仍由 `audit()` 做发布前审计：
+
+```python
+from openalpha.agent import ResearchAgent, create_default_registry
+from openalpha.analysis import LLMSynthesizer
+
+def my_llm(prompt: str) -> str:
+    return call_your_model(prompt)  # 返回 JSON 数组字符串
+
+agent = ResearchAgent(
+    create_default_registry(),
+    synthesizer=LLMSynthesizer(my_llm),
+)
+report = agent.run("估值", numbers={"pe": {"price": 10, "eps": 0.5}}, as_of="2026Q2")
+```
+
+模型必须返回 `[{"statement": "...", "evidence_ids": ["证据id"]}]`。解析失败或无有效 ID 时，Agent 会把原因写进 `report.gaps`，不会编造结论。
+
 ## 测试要求
 
 每个插件至少覆盖：

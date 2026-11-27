@@ -35,13 +35,16 @@ python3 -m pytest -q                   # 运行测试
 python3 -m openalpha.cli research "按给定输入计算 PE" \
   --numbers '{"pe":{"price":10,"eps":0.5}}' --as-of 2026-11-27 --ticker 600519
 
+# 接入巨潮资讯网一手公告，输出机器可读证据链
+python3 -m openalpha.cli research "公告梳理" --provider cninfo --ticker 600519 --json
+
 # 记录一条社区反馈，并导出为 GitHub issue 正文
 python3 -m openalpha.cli feedback-add --kind correction \
   --content "PE 时点应标注为 2026Q2" --target "投研报告：按给定输入计算 PE"
 python3 -m openalpha.cli issue-body <反馈ID>
 ```
 
-演示输出不会包含任何虚构行情数据：行情工具在没有配置 provider 时会明确报告"当前数据源未覆盖"。
+演示输出不会包含任何虚构行情数据：行情工具在没有配置 provider 时会明确报告"当前数据源未覆盖"。接入 `--provider cninfo` 后，公告标题、披露日期和 PDF 原文链接全部来自巨潮资讯网；`--json` 输出 `openalpha.report/v1` 证据链，包含每条 Evidence 的 id、来源、时点和来源等级。
 
 ## 项目结构
 

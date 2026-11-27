@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from ..models import Report
 
 
@@ -37,3 +39,8 @@ def render_markdown(report: Report) -> str:
 
     lines.extend(["", "## 免责声明", "", report.disclaimer, ""])
     return "\n".join(lines)
+
+
+def render_json(report: Report) -> str:
+    """输出机器可读的证据链；字段与 Markdown 报告一致。"""
+    return json.dumps(report.to_dict(), ensure_ascii=False, indent=2)

@@ -7,9 +7,10 @@ import json
 from typing import Sequence
 
 from .agent import ResearchAgent, create_default_registry
-from .analysis import render_markdown
+from .analysis import render_json, render_markdown
 from .feedback import Feedback, FeedbackStore, render_issue
 from .feedback.schema import KINDS
+from .providers import CNInfoAnnouncementProvider
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -25,6 +26,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--note-keywords", nargs="*", help="检索本地笔记的关键词"
     )
     research.add_argument("--notes-root", default="data/notes")
+    research.add_argument("--provider", choices=["cninfo"], help="接入真实数据源")
+    research.add_argument(
+        "--report-type",
+        choices=["annual", "semiannual", "quarterly"],
+        help="仅取指定类型的定期报告（需配合 --provider cninfo）",
+    )
+    research.add_argument("--page-size", type=int, default=10, help="公告返回条数")
+    research.add_argument("--json", action="store_true", help="输出机器可读 provenance JSON")
     research.add_argument("--load-skills", action="store_true", help="加载 entry point 技能")
 
     add = sub.add_parser("feedback-add", help="记录一条社区反馈")
@@ -48,7 +57,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
     if args.command == "research":
-        registry = create_default_registry(notes_root=args.notes_root)
+        try:
+            provider = (
+                CNInfoAnnouncementProvider(
+                    report_type=args.report_type, page_size=args.page_size
+                )
+                if args.provider == "cninfo"
+                else None
+            )
+            if args.provider == "cninfo" and not args.ticker:
+                print("输入错误：--provider cninfo 需要同时指定 --ticker")
+                return 2
+        except ValueError as exc:
+            print(f"输入错误：{exc}")
+            return 2
+        registry = create_default_registry(provider=provider, notes_root=args.notes_root)
         if args.load_skills:
             failures = registry.load_entry_point_skills()
             for failure in failures:
@@ -65,7 +88,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (json.JSONDecodeError, ValueError) as exc:
             print(f"输入错误：{exc}")
             return 2
-        print(render_markdown(report))
+        print(render_json(report) if args.json else render_markdown(report))
         return 0
 
     store = FeedbackStore(args.store)
