@@ -1,0 +1,35 @@
+name: 数据/结论纠错
+description: 指出某条结论的数字、来源或时点错误
+title: "[纠错] "
+labels: ["correction"]
+body:
+  - type: input
+    id: target
+    attributes:
+      label: 关联结论或报告
+      description: 报告题目、Finding 语句或反馈 ID
+    validations:
+      required: true
+  - type: textarea
+    id: current
+    attributes:
+      label: 当前内容
+      placeholder: 当前报告写了什么？附来源与时点。
+    validations:
+      required: true
+  - type: textarea
+    id: correct
+    attributes:
+      label: 正确内容与依据
+      placeholder: |
+        正确数字/表述：
+        来源等级：一手 / 非一手 / 未核实
+        来源（机构 + 链接 + 发布日期）：
+        数据时点（YYYY-MM-DD 或 YYYYQn）：
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 影响范围
+      description: 这个问题会影响哪些指标、技能或文档？

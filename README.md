@@ -1,0 +1,73 @@
+# OpenAlpha · 开源协作投研 Agent
+
+一个由社区共同完善的投资研究 Agent。它的目标不是"给出一个股票代码"，而是**把每一条结论都变成可追溯、可反驳、可改进的证据链**。
+
+## 为什么是开源协作
+
+投研能力分散在无数人的笔记、数据源和分析框架里。OpenAlpha 把三件事做成公共接口：
+
+- **工具（Tool）**：计算、检索、行情、公告等能力；
+- **数据源（Provider）**：由社区接入真实数据，代码库中不内置任何行情数字；
+- **技能（Skill）**：分析方法论，例如估值框架、财报解读、产业链映射。
+
+任何人都可以用 issue 指出错误、用 PR 贡献技能，反馈会被记录成结构化条目并导出为 GitHub issue，形成闭环。
+
+## 三条不可妥协的红线
+
+1. **不编造数据**：数据源未覆盖时输出数据缺口，绝不生成"看起来合理"的数字。
+2. **可追溯**：每个进入报告的数字都必须带来源、时点和来源等级（一手/非一手/未核实）。
+3. **强制免责声明**：报告始终附加免责声明；含买卖、仓位类表述时额外审计标记。
+
+这些不是文档建议，而是写在 `models.py` / `audit.py` 里的运行时约束。
+
+## 快速开始
+
+```bash
+python3 -m pip install -e .            # 安装（无第三方运行时依赖）
+PYTHONPATH=src python3 examples/demo.py  # 离线演示
+python3 -m pytest -q                   # 运行测试
+```
+
+命令行示例：
+
+```bash
+# 用调用方提供的数字计算指标；未提供数据源时自动报告缺口
+python3 -m openalpha.cli research "按给定输入计算 PE" \
+  --numbers '{"pe":{"price":10,"eps":0.5}}' --as-of 2026-11-27 --ticker 600519
+
+# 记录一条社区反馈，并导出为 GitHub issue 正文
+python3 -m openalpha.cli feedback-add --kind correction \
+  --content "PE 时点应标注为 2026Q2" --target "投研报告：按给定输入计算 PE"
+python3 -m openalpha.cli issue-body <反馈ID>
+```
+
+演示输出不会包含任何虚构行情数据：行情工具在没有配置 provider 时会明确报告"当前数据源未覆盖"。
+
+## 项目结构
+
+```text
+src/openalpha/
+  agent.py           # 主循环：收集证据 -> 综合 -> 审计 -> 报告
+  registry.py        # 工具/技能注册中心，支持 entry point 插件
+  models.py          # Evidence / Finding / Report 与免责声明
+  analysis/          # 综合器、发布前审计、Markdown 渲染
+  tools/             # 计算器、本地笔记检索、行情工具
+  providers/         # 数据源协议（具体实现由社区贡献）
+  feedback/          # 结构化反馈台账与 issue 导出
+.github/             # issue 模板、PR 模板、CI
+docs/                # 架构、插件指南、数据规范
+```
+
+## 如何参与
+
+1. 发现报告有问题 → 用 `feedback.yml` 模板提 issue；维护者会结构化记录。
+2. 想加一个数据源或分析方法 → 读 [插件指南](docs/PLUGIN_GUIDE.md)，按 [贡献指南](CONTRIBUTING.md) 提 PR。
+3. 一直在纠结的口径问题 → 写进 [数据规范](docs/DATA_POLICY.md) 的提案里讨论。
+
+## 路线图
+
+见 [ROADMAP.md](ROADMAP.md)。当前版本是 **v0.1 MVP**：确定性综合、插件接口、反馈闭环已可用；LLM 综合器、真实数据源和回测框架等待社区共建。
+
+## 许可
+
+MIT © OpenAlpha Contributors。详见 [LICENSE](LICENSE)。

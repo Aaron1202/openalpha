@@ -1,0 +1,37 @@
+name: 程序缺陷
+description: 报告安装、运行或测试中的问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请区分「程序缺陷」和「数据/结论错误」。如果是数字或来源错了，请使用「数据/结论纠错」模板。
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 简明描述问题与期望行为
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 运行 python3 -m openalpha.cli research ...
+        2. 观察到 ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本与环境
+      placeholder: "openalpha 0.1.0 / Python 3.13 / macOS"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志
+      render: shell

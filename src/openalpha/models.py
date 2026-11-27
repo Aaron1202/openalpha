@@ -1,0 +1,64 @@
+"""核心数据结构。所有进入报告的数值都必须封装为 Evidence。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+DISCLAIMER = (
+    "**免责声明**：以上内容基于公开数据和量化分析，仅供参考，不构成投资建议。"
+    "市场有风险，投资需谨慎。任何投资决策应结合个人风险承受能力、资金状况和投资目标"
+    "独立判断，必要时咨询持牌专业机构。过往表现不预示未来收益。"
+)
+
+SOURCE_QUALITY = ("primary", "secondary", "unverified")
+QUALITY_LABEL = {
+    "primary": "一手来源",
+    "secondary": "非一手来源/需核实原文",
+    "unverified": "未核实",
+}
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """一条可追溯的证据。source 与 as_of 缺失时不允许静默进入报告。"""
+
+    statement: str
+    source: str
+    as_of: str | None = None
+    metric: str | None = None
+    quality: str = "unverified"
+
+    def __post_init__(self) -> None:
+        if not self.statement.strip():
+            raise ValueError("Evidence.statement 不能为空")
+        if not self.source.strip():
+            raise ValueError("Evidence.source 不能为空：禁止无来源数据进入报告")
+        if self.quality not in SOURCE_QUALITY:
+            raise ValueError(f"未知来源质量等级: {self.quality}")
+
+    @property
+    def citation(self) -> str:
+        as_of = self.as_of or "时点缺失"
+        return f"{self.source}（{as_of}，{QUALITY_LABEL[self.quality]}）"
+
+
+@dataclass
+class Finding:
+    """一个结论，必须由若干证据支撑。"""
+
+    statement: str
+    evidence: list[Evidence] = field(default_factory=list)
+    caveat: str | None = None
+
+
+@dataclass
+class Report:
+    question: str
+    findings: list[Finding] = field(default_factory=list)
+    gaps: list[str] = field(default_factory=list)
+    flags: list[str] = field(default_factory=list)
+    generated_at: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
+    disclaimer: str = DISCLAIMER

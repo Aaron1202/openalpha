@@ -1,0 +1,34 @@
+name: 使用者反馈
+description: 提交建议、疑问或体验问题（可由 CLI issue-body 生成）
+title: "[反馈] "
+labels: ["feedback"]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 反馈类型
+      options:
+        - correction
+        - addition
+        - data-source
+        - bug
+        - question
+    validations:
+      required: true
+  - type: textarea
+    id: content
+    attributes:
+      label: 反馈内容
+      description: 请尽量具体，包含你看到的输出和你期望的输出
+    validations:
+      required: true
+  - type: input
+    id: target
+    attributes:
+      label: 关联对象
+      placeholder: 报告题目 / 反馈 ID / 模块名
+  - type: input
+    id: reporter
+    attributes:
+      label: 提交者
+      placeholder: GitHub 用户名（可选）

@@ -1,0 +1,48 @@
+# 架构说明
+
+## 数据流
+
+```text
+问题 + 可选参数（数字/标的/关键词）
+        │
+        ▼
+Registry ──► Tool: local_notes    （社区笔记，标注为二次来源）
+        ──► Tool: calculator      （只用调用方给的数字，标注未核实）
+        ──► Tool: market_data     （Provider；无数据则抛 DataUnavailable）
+        ──► Skill: 社区分析技能    （对已有证据加工，可插拔）
+        │
+        ▼
+Evidence[] ──► Synthesizer ──► Finding[] + gaps[]
+        │
+        ▼
+Report ──► audit() ──► render_markdown() ──► 最终报告
+```
+
+## 关键约束
+
+- `Evidence` 是唯一允许携带数字的载体，构造时强制要求 `source` 非空。
+- `as_of` 缺失不会让报告崩溃，但会被 `audit()` 标记为质量问题。
+- `quality` 分三级：`primary`（交易所/公告/年报）、`secondary`（媒体/研报/社区笔记，需核实原文）、`unverified`（调用方输入）。
+- `synthesize()` 是默认确定性实现，不推断证据之外的事实。社区可以注入 LLM 实现，但必须保持上述审计链。
+
+## 扩展点
+
+| 扩展点 | 接口 | 注册方式 |
+| --- | --- | --- |
+| 工具 | `openalpha.tools.base.Tool` | `registry.register_tool()` |
+| 数据源 | `openalpha.providers.base.MarketDataProvider` | 传入 `MarketDataTool(provider)` |
+| 技能 | `openalpha.skills.base.Skill` | `registry.register_skill()` 或 entry point `openalpha.skills` |
+| 综合器 | `Synthesizer` 可调用对象 | `ResearchAgent(registry, synthesizer=...)` |
+| 反馈导出 | `FeedbackStore` / `render_issue()` | CLI 或自定义 CI |
+
+## 反馈闭环
+
+```text
+使用者发现错误
+  └─> feedback-add 写入 JSONL（结构化：类型、对象、内容、提交人）
+        └─> issue-body 生成 GitHub issue
+              └─> 社区讨论 -> PR -> 测试 -> 合并
+                    └─> feedback set_status(fixed) [feedback:<id>]
+```
+
+这条链路刻意保持简单：JSONL 可直接被 CI 读取，不需要数据库或额外服务。

@@ -1,0 +1,50 @@
+name: 新技能/数据源提案
+description: 提议一个新的分析技能、工具或数据源
+title: "[提案] "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 类型
+      options:
+        - Skill（分析技能）
+        - Provider（数据源）
+        - Tool（工具）
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 解决什么问题
+      description: 说明现有能力为什么不够，以及谁会用
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: 设计草案
+      placeholder: |
+        接口名：
+        输入：
+        输出的 Evidence（来源/时点/来源等级）：
+        失败时如何报告数据缺口：
+    validations:
+      required: true
+  - type: textarea
+    id: data
+    attributes:
+      label: 数据来源与合规说明
+      description: 数据源是否公开、使用条款、是否需要 API key、更新频率
+    validations:
+      required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 贡献承诺
+      options:
+        - label: 我愿意提交实现与测试
+          required: false
+        - label: 我会同步更新 docs/DATA_POLICY.md
+          required: false

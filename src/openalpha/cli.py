@@ -1,0 +1,99 @@
+"""命令行入口：研究、反馈记录、issue 导出。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from typing import Sequence
+
+from .agent import ResearchAgent, create_default_registry
+from .analysis import render_markdown
+from .feedback import Feedback, FeedbackStore, render_issue
+from .feedback.schema import KINDS
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="openalpha", description="开源协作投研 Agent")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    research = sub.add_parser("research", help="生成一份带来源和缺口的投研报告")
+    research.add_argument("question", help="研究问题")
+    research.add_argument("--numbers", help="JSON 字典，如 '{\"pe\":{\"price\":10,\"eps\":0.5}}'")
+    research.add_argument("--as-of", help="输入数据时点，如 2026Q2 或 2026-06-30")
+    research.add_argument("--ticker", help="标的代码，如 600519 / 00700.HK / AAPL")
+    research.add_argument(
+        "--note-keywords", nargs="*", help="检索本地笔记的关键词"
+    )
+    research.add_argument("--notes-root", default="data/notes")
+    research.add_argument("--load-skills", action="store_true", help="加载 entry point 技能")
+
+    add = sub.add_parser("feedback-add", help="记录一条社区反馈")
+    add.add_argument("--kind", choices=KINDS, required=True)
+    add.add_argument("--content", required=True)
+    add.add_argument("--target", default="")
+    add.add_argument("--reporter", default="anonymous")
+    add.add_argument("--store", help="反馈台账路径（JSONL）")
+
+    listing = sub.add_parser("feedback-list", help="列出社区反馈")
+    listing.add_argument("--store", help="反馈台账路径（JSONL）")
+
+    issue = sub.add_parser("issue-body", help="将反馈导出为 GitHub issue 正文")
+    issue.add_argument("feedback_id")
+    issue.add_argument("--store", help="反馈台账路径（JSONL）")
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+
+    if args.command == "research":
+        registry = create_default_registry(notes_root=args.notes_root)
+        if args.load_skills:
+            failures = registry.load_entry_point_skills()
+            for failure in failures:
+                print(f"技能加载失败：{failure}")
+        numbers = json.loads(args.numbers) if args.numbers else None
+        report = ResearchAgent(registry).run(
+            args.question,
+            numbers=numbers,
+            as_of=args.as_of,
+            ticker=args.ticker,
+            note_keywords=args.note_keywords,
+        )
+        print(render_markdown(report))
+        return 0
+
+    store = FeedbackStore(args.store)
+    if args.command == "feedback-add":
+        item = Feedback.create(
+            kind=args.kind,
+            content=args.content,
+            target=args.target,
+            reporter=args.reporter,
+        )
+        store.add(item)
+        print(f"已记录反馈 {item.id}")
+        return 0
+
+    if args.command == "feedback-list":
+        items = store.list()
+        if not items:
+            print("暂无反馈")
+        for item in items:
+            print(f"{item.id}\t{item.status}\t{item.kind}\t{item.content[:60]}")
+        return 0
+
+    if args.command == "issue-body":
+        item = store.get(args.feedback_id)
+        if item is None:
+            print(f"未找到反馈 {args.feedback_id}")
+            return 1
+        print(render_issue(item))
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
