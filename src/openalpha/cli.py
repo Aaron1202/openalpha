@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+from datetime import date
 from typing import Sequence
 
 from .agent import ResearchAgent, create_default_registry
 from .analysis import render_json, render_markdown
+from .calendar import CNTradingCalendar
 from .feedback import Feedback, FeedbackStore, render_issue
 from .feedback.schema import KINDS
+from .fiscal import FiscalCalendar
 from .providers import CNInfoAnnouncementProvider
 
 
@@ -20,7 +24,19 @@ def build_parser() -> argparse.ArgumentParser:
     research = sub.add_parser("research", help="生成一份带来源和缺口的投研报告")
     research.add_argument("question", help="研究问题")
     research.add_argument("--numbers", help="JSON 字典，如 '{\"pe\":{\"price\":10,\"eps\":0.5}}'")
-    research.add_argument("--as-of", help="输入数据时点，如 2026Q2 或 2026-06-30")
+    research.add_argument(
+        "--as-of",
+        help="数据时点：YYYY-MM-DD / YYYY-MM / YYYYQn / YYYYHn / YYYY 或 A~B 区间",
+    )
+    research.add_argument(
+        "--fiscal-year-end", help="财年结束日 MM-DD，默认 12-31（自然财年）"
+    )
+    research.add_argument(
+        "--holidays", help="逗号分隔的休市日 YYYY-MM-DD，用于交易日校验"
+    )
+    research.add_argument(
+        "--strict-as-of", action="store_true", help="时点格式非法时直接报错退出"
+    )
     research.add_argument("--ticker", help="标的代码，如 600519 / 00700.HK / AAPL")
     research.add_argument(
         "--note-keywords", nargs="*", help="检索本地笔记的关键词"
@@ -71,6 +87,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         except ValueError as exc:
             print(f"输入错误：{exc}")
             return 2
+        try:
+            fiscal_calendar = None
+            if args.fiscal_year_end:
+                match = re.fullmatch(r"(\d{1,2})-(\d{1,2})", args.fiscal_year_end)
+                if not match:
+                    raise ValueError("--fiscal-year-end 格式应为 MM-DD，如 03-31")
+                fiscal_calendar = FiscalCalendar(
+                    year_end_month=int(match.group(1)),
+                    year_end_day=int(match.group(2)),
+                )
+            trading_calendar = None
+            if args.holidays:
+                holidays = frozenset(
+                    date.fromisoformat(token.strip())
+                    for token in args.holidays.split(",")
+                    if token.strip()
+                )
+                trading_calendar = CNTradingCalendar(holidays=holidays)
+        except ValueError as exc:
+            print(f"输入错误：{exc}")
+            return 2
+
         registry = create_default_registry(provider=provider, notes_root=args.notes_root)
         if args.load_skills:
             failures = registry.load_entry_point_skills()
@@ -84,6 +122,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 as_of=args.as_of,
                 ticker=args.ticker,
                 note_keywords=args.note_keywords,
+                trading_calendar=trading_calendar,
+                fiscal_calendar=fiscal_calendar,
+                strict_as_of=args.strict_as_of,
             )
         except (json.JSONDecodeError, ValueError) as exc:
             print(f"输入错误：{exc}")

@@ -140,6 +140,32 @@ report = agent.run("估值", numbers={"pe": {"price": 10, "eps": 0.5}}, as_of="2
 
 模型必须返回 `[{"statement": "...", "evidence_ids": ["证据id"]}]`。解析失败或无有效 ID 时，Agent 会把原因写进 `report.gaps`，不会编造结论。
 
+## 自定义时点口径
+
+交易日历与财年日历都是可注入的。provider 或技能若面向非 A 股市场，应显式传入对应日历，而不是假设自然年：
+
+```python
+from datetime import date
+from openalpha.agent import ResearchAgent, create_default_registry
+from openalpha.calendar import CNTradingCalendar
+from openalpha.fiscal import FiscalCalendar
+
+calendar = CNTradingCalendar(
+    holidays=frozenset({date(2026, 10, 1), date(2026, 10, 2)})
+)
+fiscal = FiscalCalendar(year_end_month=3, year_end_day=31, name="3月截止财年")
+
+report = ResearchAgent(create_default_registry()).run(
+    "估值",
+    numbers={"pe": {"price": 10, "eps": 0.5}},
+    as_of="2026Q2",
+    trading_calendar=calendar,
+    fiscal_calendar=fiscal,
+)
+```
+
+交易日校验只针对价格/计算类的具体日期；公告披露日与报告期边界不校验交易状态。若你的数据源自带权威时点，请在 provider 中把 `as_of` 写成结构化的 `YYYY-MM-DD` 或 `YYYYQn`，不要把"最新""当前"这类相对表述直接写入证据。
+
 ## 测试要求
 
 每个插件至少覆盖：

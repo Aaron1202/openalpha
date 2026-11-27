@@ -16,9 +16,10 @@
 
 1. **不编造数据**：数据源未覆盖时输出数据缺口，绝不生成"看起来合理"的数字。
 2. **可追溯**：每个进入报告的数字都必须带来源、时点和来源等级（一手/非一手/未核实）。
-3. **强制免责声明**：报告始终附加免责声明；含买卖、仓位类表述时额外审计标记。
+3. **时点有口径**：`as_of` 会被结构化为区间与精度，校验日期合法性、交易日状态与财年边界；无法结构化的时点会被显式标记。
+4. **强制免责声明**：报告始终附加免责声明；含买卖、仓位类表述时额外审计标记。
 
-这些不是文档建议，而是写在 `models.py` / `audit.py` 里的运行时约束。
+这些不是文档建议，而是写在 `models.py` / `asof.py` / `audit.py` 里的运行时约束。
 
 ## 快速开始
 
@@ -38,6 +39,11 @@ python3 -m openalpha.cli research "按给定输入计算 PE" \
 # 接入巨潮资讯网一手公告，输出机器可读证据链
 python3 -m openalpha.cli research "公告梳理" --provider cninfo --ticker 600519 --json
 
+# 时点校验：支持 2026Q2 / 2026H1 / 2026-06 / YYYY-MM-DD / A~B 区间
+python3 -m openalpha.cli research "估值" \
+  --numbers '{"pe":{"price":10,"eps":0.5}}' --as-of 2026Q2 \
+  --fiscal-year-end 12-31 --holidays 2026-10-01,2026-10-02 --strict-as-of --json
+
 # 记录一条社区反馈，并导出为 GitHub issue 正文
 python3 -m openalpha.cli feedback-add --kind correction \
   --content "PE 时点应标注为 2026Q2" --target "投研报告：按给定输入计算 PE"
@@ -53,7 +59,10 @@ src/openalpha/
   agent.py           # 主循环：收集证据 -> 综合 -> 审计 -> 报告
   registry.py        # 工具/技能注册中心，支持 entry point 插件
   models.py          # Evidence / Finding / Report 与免责声明
-  analysis/          # 综合器、发布前审计、Markdown 渲染
+  asof.py            # 时点结构化解析（日期/月/季度/半年/年/区间）
+  calendar.py        # 交易日历协议与周末校验实现
+  fiscal.py          # 可配置财年与对齐检查
+  analysis/          # 综合器、发布前审计、Markdown/JSON 渲染
   tools/             # 计算器、本地笔记检索、行情工具
   providers/         # 数据源协议（具体实现由社区贡献）
   feedback/          # 结构化反馈台账与 issue 导出
@@ -69,7 +78,7 @@ docs/                # 架构、插件指南、数据规范
 
 ## 路线图
 
-见 [ROADMAP.md](ROADMAP.md)。当前版本是 **v0.1 MVP**：确定性综合、插件接口、反馈闭环已可用；LLM 综合器、真实数据源和回测框架等待社区共建。
+见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.3（P0 + P1 时点结构化）**：一手公告 provider、机器可读证据链、LLM 综合器插件和时点结构化校验已可用；行情 provider、多来源冲突检测与回测框架等待社区共建。
 
 ## 许可
 

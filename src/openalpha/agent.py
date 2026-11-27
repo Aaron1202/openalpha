@@ -5,6 +5,9 @@ from __future__ import annotations
 from typing import Any, Callable, Sequence
 
 from .analysis import audit, synthesize
+from .asof import try_parse_as_of
+from .calendar import TradingCalendar
+from .fiscal import FiscalCalendar
 from .models import Evidence, Report
 from .providers.base import DataUnavailable, MarketDataProvider
 from .registry import Registry
@@ -43,9 +46,18 @@ class ResearchAgent:
         as_of: str | None = None,
         ticker: str | None = None,
         note_keywords: Sequence[str] | None = None,
+        trading_calendar: TradingCalendar | None = None,
+        fiscal_calendar: FiscalCalendar | None = None,
+        strict_as_of: bool = False,
     ) -> Report:
         evidence: list[Evidence] = []
         gaps: list[str] = []
+
+        _, as_of_error = try_parse_as_of(as_of)
+        if as_of is not None and as_of_error:
+            if strict_as_of:
+                raise ValueError(f"输入时点无法结构化：{as_of_error}")
+            gaps.append(f"输入时点 {as_of} 无法结构化：{as_of_error}")
 
         notes = self.registry.get_tool("local_notes")
         if notes is not None:
@@ -85,5 +97,9 @@ class ResearchAgent:
             findings=list(findings),
             gaps=list(synth_gaps),
         )
-        report.flags = audit(report)
+        report.flags = audit(
+            report,
+            trading_calendar=trading_calendar,
+            fiscal_calendar=fiscal_calendar,
+        )
         return report

@@ -75,6 +75,51 @@ class AgentTests(unittest.TestCase):
         report = ResearchAgent(create_default_registry(notes_root="tests/no_notes")).run("问题")
         self.assertIn("不构成投资建议", report.disclaimer)
 
+    def test_unstructured_as_of_is_flagged_and_gapped(self):
+        report = ResearchAgent(
+            create_default_registry(notes_root="tests/no_notes")
+        ).run(
+            "估值",
+            numbers={"pe": {"price": 10, "eps": 0.5}},
+            as_of="昨天",
+        )
+        self.assertTrue(any("无法结构化" in gap for gap in report.gaps))
+        self.assertTrue(any("无法结构化" in flag for flag in report.flags))
+
+    def test_weekend_day_is_flagged(self):
+        report = ResearchAgent(
+            create_default_registry(notes_root="tests/no_notes")
+        ).run(
+            "估值",
+            numbers={"pe": {"price": 10, "eps": 0.5}},
+            as_of="2026-11-28",  # 周六
+        )
+        self.assertTrue(any("非交易日" in flag for flag in report.flags))
+
+    def test_strict_as_of_rejects_invalid_input(self):
+        with self.assertRaises(ValueError):
+            ResearchAgent(
+                create_default_registry(notes_root="tests/no_notes")
+            ).run(
+                "估值",
+                numbers={"pe": {"price": 10, "eps": 0.5}},
+                as_of="昨天",
+                strict_as_of=True,
+            )
+
+    def test_fiscal_mismatch_is_flagged(self):
+        from openalpha.fiscal import FiscalCalendar
+
+        report = ResearchAgent(
+            create_default_registry(notes_root="tests/no_notes")
+        ).run(
+            "估值",
+            numbers={"pe": {"price": 10, "eps": 0.5}},
+            as_of="2026Q2",
+            fiscal_calendar=FiscalCalendar(year_end_month=3, year_end_day=31),
+        )
+        self.assertTrue(any("财年口径不一致" in flag for flag in report.flags))
+
 
 if __name__ == "__main__":
     unittest.main()

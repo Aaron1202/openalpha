@@ -6,6 +6,8 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from .asof import AsOf, try_parse_as_of
+
 DISCLAIMER = (
     "**免责声明**：以上内容基于公开数据和量化分析，仅供参考，不构成投资建议。"
     "市场有风险，投资需谨慎。任何投资决策应结合个人风险承受能力、资金状况和投资目标"
@@ -30,6 +32,8 @@ class Evidence:
     metric: str | None = None
     quality: str = "unverified"
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    as_of_detail: AsOf | None = field(default=None, init=False, compare=False)
+    as_of_error: str | None = field(default=None, init=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.statement.strip():
@@ -38,6 +42,9 @@ class Evidence:
             raise ValueError("Evidence.source 不能为空：禁止无来源数据进入报告")
         if self.quality not in SOURCE_QUALITY:
             raise ValueError(f"未知来源质量等级: {self.quality}")
+        detail, error = try_parse_as_of(self.as_of)
+        object.__setattr__(self, "as_of_detail", detail)
+        object.__setattr__(self, "as_of_error", error)
 
     @property
     def citation(self) -> str:
@@ -50,6 +57,10 @@ class Evidence:
             "statement": self.statement,
             "source": self.source,
             "as_of": self.as_of,
+            "as_of_structured": (
+                self.as_of_detail.to_dict() if self.as_of_detail is not None else None
+            ),
+            "as_of_error": self.as_of_error,
             "metric": self.metric,
             "quality": self.quality,
             "citation": self.citation,
