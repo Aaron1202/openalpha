@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import os
 import time
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,13 +17,18 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .. import __version__, trading
+from .. import __version__, broker, monitor, trading
 from ..agent import ResearchAgent, create_default_registry
 from ..feedback import Feedback, FeedbackStore, render_issue, sync_issue
 from ..health import HealthTracker
 from ..models import DISCLAIMER
 from ..portfolio import PortfolioStore
-from ..providers import CNInfoAnnouncementProvider, DataUnavailable, EastmoneyQuoteProvider
+from ..providers import (
+    CNInfoAnnouncementProvider,
+    DataUnavailable,
+    EastmoneyKlineProvider,
+    EastmoneyQuoteProvider,
+)
 from ..quant import analyze as quant_analyze
 from ..skills import builtin_skills, register_builtin_skills
 
@@ -39,12 +45,26 @@ class WebApp:
         quote_provider: Any | None = None,
         feedback_store: FeedbackStore | None = None,
         portfolio_store: PortfolioStore | None = None,
+        alert_store: monitor.AlertStore | None = None,
+        seen_store: monitor.SeenStore | None = None,
+        broker_config: dict[str, Any] | None = None,
+        broker_adapter: Any | None = None,
+        allow_paper_submit: bool = False,
     ) -> None:
         self.root = Path(root or Path.cwd()).resolve()
         self.health = HealthTracker()
         self.quote_provider = quote_provider or EastmoneyQuoteProvider()
         self.feedback_store = feedback_store or FeedbackStore()
         self.portfolio_store = portfolio_store or PortfolioStore()
+        self.alert_store = alert_store or monitor.AlertStore()
+        self.seen_store = seen_store or monitor.SeenStore()
+        self.allow_paper_submit = bool(allow_paper_submit)
+        self.broker_guard = broker.TradeGuard(
+            broker_adapter or broker.PaperBroker(), dict(broker_config or {})
+        )
+        self.rules_path = Path(
+            os.getenv("OPENALPHA_MONITOR_RULES", str(self.root / ".openalpha" / "monitor_rules.json"))
+        )
 
     # ---------- 通用工具 ----------
     @staticmethod
@@ -120,6 +140,38 @@ class WebApp:
                 }
             if route == "/api/trading/run" and method == "POST":
                 return 200, self._trading(self._body(body))
+            if route == "/api/monitor/rules" and method == "GET":
+                return 200, self._monitor_rules()
+            if route == "/api/monitor/config" and method == "GET":
+                return 200, self._monitor_config_get()
+            if route == "/api/monitor/config" and method == "POST":
+                return 200, self._monitor_config_set(self._body(body))
+            if route == "/api/monitor/scan" and method == "POST":
+                return 200, self._monitor_scan(self._body(body))
+            if route == "/api/monitor/alerts" and method == "GET":
+                limit = int(self._query(merged_query, "limit", "50"))
+                return 200, {
+                    "items": self.alert_store.list(limit),
+                    "disclaimer": DISCLAIMER,
+                }
+            if route == "/api/broker/config" and method == "GET":
+                return 200, self._broker_config()
+            if route == "/api/broker/plans" and method == "POST":
+                return 201, self._broker_plan(self._body(body))
+            if route == "/api/broker/preview" and method == "POST":
+                return 200, self._broker_preview(self._body(body))
+            if route == "/api/broker/submit" and method == "POST":
+                return 200, self._broker_submit(self._body(body))
+            if route == "/api/broker/orders" and method == "GET":
+                return 200, {
+                    "items": self.broker_guard.orders(),
+                    "disclaimer": broker.BROKER_DISCLAIMER,
+                }
+            if route == "/api/broker/audit" and method == "GET":
+                return 200, {
+                    "items": self.broker_guard.audit_log(),
+                    "disclaimer": broker.BROKER_DISCLAIMER,
+                }
             if route == "/api/quote" and method == "GET":
                 return 200, self._quote(self._query(merged_query, "ticker"))
             if route == "/api/portfolios" and method == "GET":
@@ -159,6 +211,8 @@ class WebApp:
                 "五个内置分析技能",
                 "量化指标与技术指标",
                 "资深交易员规则（计划/仓位/止损/体检/压力/监控/复盘）",
+                "常驻监控告警（14 类规则 + 冷却去重 + 台账）",
+                "券商下单适配与风控闸门（默认纸面预演）",
                 "实时行情与本地组合",
                 "数据源健康看板",
                 "反馈 issue 闭环",
@@ -167,6 +221,7 @@ class WebApp:
                 "skills": len(self._skill_names()),
                 "feedback": len(self.feedback_store.list()),
                 "portfolios": len(self.portfolio_store.list()),
+                "alerts": len(self.alert_store.list()),
             },
             "health_summary": {
                 "ok": sum(1 for item in health if item["status"] == "ok"),
@@ -281,6 +336,142 @@ class WebApp:
         outcome = trading.run(capability, config)
         self.health.mark_used("trading_engine", detail=f"{capability} 规则检查")
         return outcome.to_dict()
+
+    # ---------- 监控告警 ----------
+    def _monitor_rules(self) -> dict[str, Any]:
+        return {
+            "schema_version": "openalpha.monitor/rules-v1",
+            "kinds": sorted(monitor.RULE_KINDS),
+            "defaults": [
+                {"name": name, "threshold": threshold, "level": level, "note": note}
+                for name, threshold, level, note in trading.MONITOR_DEFAULTS
+            ],
+            "disclaimer": DISCLAIMER,
+        }
+
+    def _monitor_config_get(self) -> dict[str, Any]:
+        config = {"rules": [], "scan_interval_seconds": 300}
+        if self.rules_path.exists():
+            try:
+                loaded = json.loads(self.rules_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ValueError(f"已保存的监控配置读取失败：{exc}") from exc
+            if not isinstance(loaded, dict):
+                raise ValueError("已保存的监控配置格式非法")
+            config = loaded
+        return {
+            "schema_version": "openalpha.monitor/config-v1",
+            "exists": self.rules_path.exists(),
+            "config": config,
+            "disclaimer": DISCLAIMER,
+        }
+
+    def _monitor_config_set(self, payload: dict[str, Any]) -> dict[str, Any]:
+        rules, interval = monitor.rules_from_dict(payload)
+        data = {
+            "schema_version": "openalpha.monitor/v1",
+            "scan_interval_seconds": interval,
+            "rules": [rule.to_dict() for rule in rules],
+        }
+        self.rules_path.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.rules_path.with_suffix(".tmp")
+        temp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(temp, self.rules_path)
+        return {"saved": True, "count": len(rules), "interval": interval, "path": str(self.rules_path)}
+
+    def _monitor_scan(self, payload: dict[str, Any]) -> dict[str, Any]:
+        config = payload.get("config")
+        if config is None:
+            config = payload
+        if not isinstance(config, dict):
+            raise ValueError("监控配置必须是对象")
+        if not config.get("rules") and self.rules_path.exists():
+            try:
+                config = json.loads(self.rules_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ValueError(f"已保存的监控配置读取失败：{exc}") from exc
+        rules, _ = monitor.rules_from_dict(config)
+        engine = monitor.MonitorEngine(
+            rules,
+            quote_provider=self.quote_provider,
+            kline_provider=EastmoneyKlineProvider(),
+            store=self.alert_store,
+            seen_store=self.seen_store,
+        )
+        started = time.perf_counter()
+        result = engine.scan_once()
+        elapsed = (time.perf_counter() - started) * 1000
+        self.health.record(
+            "monitor_engine",
+            ok=True,
+            detail=f"扫描 {result['rules_checked']} 条规则，触发 {len(result['alerts'])} 条告警",
+            latency_ms=elapsed,
+        )
+        return result
+
+    # ---------- 券商下单（默认预演） ----------
+    def _broker_config(self) -> dict[str, Any]:
+        return {
+            "schema_version": "openalpha.broker/config-v1",
+            "config": dict(self.broker_guard.config),
+            "dry_run": self.broker_guard.dry_run,
+            "allow_paper_submit": self.allow_paper_submit,
+            "confirm_phrase": broker.CONFIRM_PHRASE,
+            "plans": sorted(self.broker_guard.plans),
+            "disclaimer": broker.BROKER_DISCLAIMER,
+        }
+
+    def _broker_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
+        plan_id = str(payload.get("plan_id") or "").strip()
+        config = payload.get("config")
+        if config is None:
+            config = payload.get("plan")
+        if not plan_id:
+            raise ValueError("plan_id 不能为空")
+        if not isinstance(config, dict):
+            raise ValueError("交易计划配置必须是对象")
+        result = self.broker_guard.register_plan(plan_id, config)
+        self.health.mark_used("broker_guard", detail=f"登记计划 {plan_id}")
+        return {"plan_id": plan_id, "plan": result}
+
+    def _order_from(self, payload: dict[str, Any]) -> broker.OrderRequest:
+        raw = payload.get("order")
+        if raw is None:
+            raw = {
+                key: value
+                for key, value in payload.items()
+                if key not in ("plan_id", "confirm", "dry_run", "fill_price")
+            }
+        if not isinstance(raw, dict):
+            raise ValueError("order 必须是 JSON 对象")
+        if payload.get("plan_id") and not raw.get("plan_id"):
+            raw = {**raw, "plan_id": payload["plan_id"]}
+        return broker.OrderRequest(**raw)
+
+    def _broker_preview(self, payload: dict[str, Any]) -> dict[str, Any]:
+        order = self._order_from(payload)
+        decision = self.broker_guard.preview(order)
+        self.health.mark_used("broker_guard", detail=f"风控预演 {order.symbol}")
+        return decision.to_dict()
+
+    def _broker_submit(self, payload: dict[str, Any]) -> dict[str, Any]:
+        order = self._order_from(payload)
+        dry_run = True
+        if payload.get("dry_run") is False and self.allow_paper_submit:
+            dry_run = False
+        fill_price = payload.get("fill_price")
+        if fill_price is not None:
+            fill_price = float(fill_price)
+        previous = self.broker_guard.dry_run
+        self.broker_guard.dry_run = dry_run
+        try:
+            result = self.broker_guard.submit(
+                order, confirm=str(payload.get("confirm") or ""), fill_price=fill_price
+            )
+        finally:
+            self.broker_guard.dry_run = previous
+        self.health.mark_used("broker_guard", detail=f"提交请求 {order.symbol}")
+        return result
 
     def _quote(self, ticker: str) -> dict[str, Any]:
         ticker = ticker.strip()
@@ -501,9 +692,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1", help="监听地址，默认仅本机")
     parser.add_argument("--port", type=int, default=8765, help="监听端口，默认 8765")
     parser.add_argument("--root", default=str(Path.cwd()), help="项目根目录，用于本地笔记路径")
+    parser.add_argument(
+        "--allow-paper-submit",
+        action="store_true",
+        help="允许网页端在显式确认后提交纸面订单（默认只允许预演）",
+    )
     args = parser.parse_args(argv)
 
-    app = WebApp(root=args.root)
+    app = WebApp(root=args.root, allow_paper_submit=args.allow_paper_submit)
     handler = type("BoundWorkbenchHandler", (WorkbenchHandler,), {"app": app})
     server = ThreadingHTTPServer((args.host, args.port), handler)
     print(f"OpenAlpha 工作台已启动：http://{args.host}:{args.port}")

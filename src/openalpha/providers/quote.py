@@ -1,4 +1,4 @@
-"""实时行情 provider：按调用请求从公开行情接口取数，不内置任何行情数字。
+"""实时行情与日 K provider：按调用请求从公开接口取数，不内置任何行情数字。
 
 来源为第三方行情平台，按项目来源等级契约固定标记为 secondary（非一手来源，
 需核实原文）。标的暂限 A 股；无数据、字段缺失或网络异常时统一抛 DataUnavailable，
@@ -20,18 +20,44 @@ Opener = Callable[..., Any]
 
 _CST = timezone(timedelta(hours=8))
 
+# 东方财富字段：价格类放大 100 倍；f47 成交量（手）；f48 成交额（元）
+_PRICE_FIELDS = {
+    "f43": "last_price",
+    "f44": "high",
+    "f45": "low",
+    "f46": "open",
+    "f60": "prev_close",
+}
+_EXTRA_FIELDS = {
+    "f47": "volume",
+    "f48": "amount",
+    "f169": "change",
+    "f170": "change_percent",
+}
 
-class EastmoneyQuoteProvider:
-    """东方财富公开行情接口的轻量 provider。
 
-    仅实现工作台需要的最新价字段；不缓存、不推测、不补零。测试可通过 opener
-    注入伪造响应，生产默认使用 urllib。
-    """
+def secid_for(ticker: str) -> str:
+    """把 A 股代码映射到东方财富 secid；其他市场当前未覆盖。"""
+    code = str(ticker or "").strip().upper()
+    for suffix in (".SH", ".SS", ".SZ", ".BJ"):
+        if code.endswith(suffix):
+            code = code[: -len(suffix)]
+            break
+    code = code.strip()
+    if len(code) != 6 or not code.isdigit():
+        raise DataUnavailable(f"行情数据源当前仅覆盖 6 位 A 股代码，无法识别 {ticker!r}")
+    if code.startswith(("60", "68", "9")):
+        return f"1.{code}"
+    if code.startswith(("00", "30", "20")):
+        return f"0.{code}"
+    if code.startswith(("43", "83", "87", "88")):
+        return f"0.{code}"
+    raise DataUnavailable(f"行情数据源未覆盖代码 {code}")
 
-    name = "eastmoney_quote"
+
+class _EastmoneyBase:
     quality = "secondary"
     source = "东方财富公开行情接口（第三方，需核实）"
-    endpoint = "https://push2.eastmoney.com/api/qt/stock/get"
 
     def __init__(self, opener: Opener | None = None, timeout: float = 8.0) -> None:
         self._opener = opener or urllib.request.urlopen
@@ -39,26 +65,10 @@ class EastmoneyQuoteProvider:
 
     @staticmethod
     def secid(ticker: str) -> str:
-        """把 A 股代码映射到东方财富 secid；其他市场当前未覆盖。"""
-        code = str(ticker or "").strip().upper()
-        for suffix in (".SH", ".SS", ".SZ", ".BJ"):
-            if code.endswith(suffix):
-                code = code[: -len(suffix)]
-                break
-        code = code.strip()
-        if len(code) != 6 or not code.isdigit():
-            raise DataUnavailable(
-                f"行情数据源当前仅覆盖 6 位 A 股代码，无法识别 {ticker!r}"
-            )
-        if code.startswith(("60", "68", "9")):
-            return f"1.{code}"
-        if code.startswith(("00", "30", "20")):
-            return f"0.{code}"
-        if code.startswith(("43", "83", "87", "88")):
-            return f"0.{code}"
-        raise DataUnavailable(f"行情数据源未覆盖代码 {code}")
+        return secid_for(ticker)
 
-    def _number(self, data: dict[str, Any], key: str) -> float | None:
+    @staticmethod
+    def _number(data: dict[str, Any], key: str) -> float | None:
         raw = data.get(key)
         if raw in (None, "", "-"):
             return None
@@ -70,6 +80,29 @@ class EastmoneyQuoteProvider:
             raise DataUnavailable(f"行情字段 {key} 非有限数")
         return value
 
+    def _load(self, url: str) -> dict[str, Any]:
+        try:
+            with self._opener(url, timeout=self.timeout) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except DataUnavailable:
+            raise
+        except Exception as exc:  # 网络/解析异常统一收敛为数据不可用
+            raise DataUnavailable(f"行情接口请求失败：{exc}") from exc
+        if not isinstance(payload, dict):
+            raise DataUnavailable("行情接口返回格式非法")
+        return payload
+
+
+class EastmoneyQuoteProvider(_EastmoneyBase):
+    """实时快照 provider：最新价、涨跌幅、开高低收与量额。
+
+    不缓存、不推测、不补零。测试可通过 opener 注入伪造响应。
+    """
+
+    name = "eastmoney_quote"
+    quality = "secondary"
+    endpoint = "https://push2.eastmoney.com/api/qt/stock/get"
+
     def fetch(self, ticker: str) -> list[Evidence]:
         secid = self.secid(ticker)
         params = urllib.parse.urlencode(
@@ -78,15 +111,7 @@ class EastmoneyQuoteProvider:
                 "fields": "f43,f44,f45,f46,f47,f48,f57,f58,f60,f169,f170",
             }
         )
-        url = f"{self.endpoint}?{params}"
-        try:
-            with self._opener(url, timeout=self.timeout) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-        except DataUnavailable:
-            raise
-        except Exception as exc:  # 网络/解析异常统一收敛为数据不可用
-            raise DataUnavailable(f"行情接口请求失败：{exc}") from exc
-
+        payload = self._load(f"{self.endpoint}?{params}")
         data = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(data, dict) or not data:
             raise DataUnavailable(f"行情数据源未返回 {ticker} 的数据")
@@ -94,20 +119,30 @@ class EastmoneyQuoteProvider:
         price_scaled = self._number(data, "f43")
         if price_scaled is None or price_scaled <= 0:
             raise DataUnavailable(f"行情数据源未提供 {ticker} 的有效最新价")
-        price = price_scaled / 100
-        change = self._number(data, "f169")
-        percent = self._number(data, "f170")
-        name = str(data.get("f58") or ticker)
 
         observed = datetime.now(_CST)
         as_of = observed.date().isoformat()
         observed_at = observed.isoformat(timespec="seconds")
+        name = str(data.get("f58") or ticker)
+        values = dict[str, float]()
 
+        for field, metric in _PRICE_FIELDS.items():
+            raw = self._number(data, field)
+            if raw is not None:
+                values[metric] = raw / 100
+        for field, metric in _EXTRA_FIELDS.items():
+            raw = self._number(data, field)
+            if raw is not None:
+                values[metric] = (
+                    raw / 100 if metric in ("change", "change_percent") else raw
+                )
+
+        price = values["last_price"]
         parts = [f"{name}({ticker}) 最新价 {price:.2f}"]
-        if change is not None:
-            parts.append(f"涨跌 {change / 100:+.2f}")
-        if percent is not None:
-            parts.append(f"涨跌幅 {percent / 100:+.2f}%")
+        if "change" in values:
+            parts.append(f"涨跌 {values['change']:+.2f}")
+        if "change_percent" in values:
+            parts.append(f"涨跌幅 {values['change_percent']:+.2f}%")
         parts.append(f"截至 {observed_at}")
 
         evidence = [
@@ -116,24 +151,116 @@ class EastmoneyQuoteProvider:
                 source=self.source,
                 as_of=as_of,
                 metric="last_price",
-                quality="secondary",
+                quality=self.quality,
                 value=price,
                 unit="CNY",
             )
         ]
-        if percent is not None:
+
+        labels = {
+            "change_percent": ("涨跌幅", "%"),
+            "change": ("涨跌额", "CNY"),
+            "open": ("今开", "CNY"),
+            "high": ("最高", "CNY"),
+            "low": ("最低", "CNY"),
+            "prev_close": ("昨收", "CNY"),
+            "volume": ("成交量", "手"),
+            "amount": ("成交额", "CNY"),
+        }
+        for metric, (label, unit) in labels.items():
+            if metric not in values:
+                continue
             evidence.append(
                 Evidence(
-                    statement=f"{name}({ticker}) 涨跌幅 {percent / 100:+.2f}%，截至 {observed_at}",
+                    statement=f"{name}({ticker}) {label} {values[metric]:.4f}，截至 {observed_at}",
                     source=self.source,
                     as_of=as_of,
-                    metric="change_percent",
-                    quality="secondary",
-                    value=percent / 100,
-                    unit="%",
+                    metric=metric,
+                    quality=self.quality,
+                    value=values[metric],
+                    unit=unit,
                 )
             )
         return evidence
 
 
-__all__ = ["EastmoneyQuoteProvider"]
+class EastmoneyKlineProvider(_EastmoneyBase):
+    """日 K 序列 provider：只返回接口给出的 OHLCV，不补缺失交易日。"""
+
+    name = "eastmoney_kline"
+    quality = "secondary"
+    endpoint = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+
+    def fetch_series(self, ticker: str, limit: int = 120) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 10 <= limit <= 500:
+            raise ValueError("limit 必须是 10 到 500 之间的整数")
+        params = urllib.parse.urlencode(
+            {
+                "secid": self.secid(ticker),
+                "klt": "101",
+                "fqt": "1",
+                "fields1": "f1,f2,f3,f4,f5,f6",
+                "fields2": "f51,f52,f53,f54,f55,f56,f57",
+                "end": "20500101",
+                "lmt": str(limit),
+            }
+        )
+        payload = self._load(f"{self.endpoint}?{params}")
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise DataUnavailable(f"K 线数据源未返回 {ticker} 的数据")
+        rows = data.get("klines")
+        if not isinstance(rows, list) or not rows:
+            raise DataUnavailable(f"K 线数据源未提供 {ticker} 的历史序列")
+
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, str):
+                raise DataUnavailable(f"K 线数据行格式非法：{row!r}")
+            cells = row.split(",")
+            if len(cells) < 7:
+                raise DataUnavailable(f"K 线数据行字段不足：{row!r}")
+            try:
+                values = [float(cell) for cell in cells[1:7]]
+            except ValueError as exc:
+                raise DataUnavailable(f"K 线数据行含非数字：{row!r}") from exc
+            if any(value != value for value in values) or values[1] <= 0:
+                raise DataUnavailable(f"K 线数据行含非法价格：{row!r}")
+            result.append(
+                {
+                    "date": cells[0],
+                    "open": values[0],
+                    "close": values[1],
+                    "high": values[2],
+                    "low": values[3],
+                    "volume": values[4],
+                    "amount": values[5],
+                }
+            )
+        return result
+
+    def fetch(self, ticker: str, limit: int = 120) -> list[Evidence]:
+        series = self.fetch_series(ticker, limit=limit)
+        observed = datetime.now(_CST)
+        last = series[-1]
+        return [
+            Evidence(
+                statement=(
+                    f"{ticker} 日 K 序列 {len(series)} 条，"
+                    f"末日 {last['date']} 收盘 {last['close']:.2f}，截至 {observed.isoformat(timespec='seconds')}"
+                ),
+                source=self.source,
+                as_of=observed.date().isoformat(),
+                metric="kline_series",
+                quality=self.quality,
+                value=None,
+                unit="CNY",
+            )
+        ]
+
+
+__all__ = [
+    "EastmoneyKlineProvider",
+    "EastmoneyQuoteProvider",
+    "secid_for",
+]

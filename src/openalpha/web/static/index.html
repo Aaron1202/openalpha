@@ -24,6 +24,8 @@
     <button class="tab" data-tab="research" role="tab">研究报告</button>
     <button class="tab" data-tab="quant" role="tab">量化分析</button>
     <button class="tab" data-tab="trading" role="tab">交易员工作台</button>
+    <button class="tab" data-tab="monitor" role="tab">监控告警</button>
+    <button class="tab" data-tab="broker" role="tab">券商下单</button>
     <button class="tab" data-tab="market" role="tab">行情与组合</button>
     <button class="tab" data-tab="health" role="tab">数据源健康</button>
     <button class="tab" data-tab="feedback" role="tab">反馈闭环</button>
@@ -105,6 +107,94 @@
         </form>
       </div>
       <div id="trading-result" class="result"></div>
+    </section>
+
+    <!-- 监控告警 -->
+    <section class="panel" id="tab-monitor">
+      <div class="grid two">
+        <div class="card">
+          <h2>监控规则配置</h2>
+          <p class="hint">规则、阈值与成本价都由你显式定义。首次扫描公告只建立基线；同一规则在冷却期内不重复告警；缺数据时只写缺口，不猜测价格。</p>
+          <form id="monitor-form" class="form-grid">
+            <label class="wide">规则配置（JSON）<textarea id="monitor-rules" rows="13">{
+  "scan_interval_seconds": 300,
+  "rules": [
+    {"id":"chg-600519","symbol":"600519","kind":"day_change","threshold":4,"level":"intraday","cooldown_minutes":30},
+    {"id":"stop-600519","symbol":"600519","kind":"cost_stop_loss","threshold":8,"level":"intraday","cooldown_minutes":60,"params":{"cost_basis":1500}},
+    {"id":"review-600519","symbol":"600519","kind":"daily_review","level":"daily","cooldown_minutes":1440}
+  ]
+}</textarea></label>
+            <div class="wide actions">
+              <button type="submit" class="primary">保存配置</button>
+              <button type="button" id="monitor-save-scan">保存并扫描一次</button>
+            </div>
+          </form>
+          <div id="monitor-config-result" class="result"></div>
+          <div id="monitor-scan-result" class="result"></div>
+        </div>
+        <div class="card">
+          <h2>14 类预警规则</h2>
+          <p class="hint">价格 / 涨跌幅批量取数；K 线指标逐只串行，建议同时开启 ≤ 20 只。</p>
+          <div id="monitor-rule-list" class="result"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="section-head"><h2>告警台账</h2><button id="monitor-refresh">刷新</button></div>
+        <div id="monitor-alerts" class="result"></div>
+      </div>
+    </section>
+
+    <!-- 券商下单 -->
+    <section class="panel" id="tab-broker">
+      <div class="card">
+        <h2>券商下单适配层</h2>
+        <p class="hint">网页端默认只做风控预演；如需纸面提交，启动时加 --allow-paper-submit 并输入确认短语。真实券商必须由调用方注入官方客户端，本工具不内置任何券商协议、地址或密钥。</p>
+        <div id="broker-config-info" class="result"></div>
+      </div>
+      <div class="grid two">
+        <div class="card">
+          <h2>登记交易计划</h2>
+          <form id="broker-plan-form" class="form-grid">
+            <label>计划 ID<input id="broker-plan-id" value="plan-1" required></label>
+            <label class="wide">交易计划配置（JSON）<textarea id="broker-plan-config" rows="9">{
+  "symbol": "600519",
+  "entry": 1450,
+  "stop": 1400,
+  "target": 1600,
+  "catalyst": true,
+  "trend": true,
+  "volume": true,
+  "market_support": "支持",
+  "sector_support": "主线",
+  "stop_confirm": "收盘破位",
+  "on_invalidation": "减半观察"
+}</textarea></label>
+            <div class="wide actions"><button type="submit">登记计划</button></div>
+          </form>
+          <div id="broker-plan-result" class="result"></div>
+        </div>
+        <div class="card">
+          <h2>订单与风控闸门</h2>
+          <form id="broker-order-form" class="form-grid">
+            <label class="wide">订单（JSON）<textarea id="broker-order" rows="6">{
+  "symbol": "600519",
+  "side": "buy",
+  "quantity": 100,
+  "price": 1450,
+  "stop_price": 1400,
+  "plan_id": "plan-1"
+}</textarea></label>
+            <label>确认短语<input id="broker-confirm" value="CONFIRM-PAPER"></label>
+            <label class="check"><input type="checkbox" id="broker-submit-check"> 提交（不勾选仅预演）</label>
+            <div class="wide actions"><button type="submit" class="primary">运行风控</button></div>
+          </form>
+          <div id="broker-order-result" class="result"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="section-head"><h2>下单审计链</h2><button id="broker-audit-refresh">刷新</button></div>
+        <div id="broker-audit" class="result"></div>
+      </div>
     </section>
 
     <!-- 行情与组合 -->

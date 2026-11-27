@@ -105,6 +105,14 @@
 - 设计决定：规则引擎不预测行情、不代替方向判断。价位/权重/评分/冲击均由调用方提供；分仓比例与预警阈值只作为方法论默认值。环境不支持时明确输出“不执行或降仓”，触发后禁止重新评估持有理由，成本价脱锚提示来自止损纪律方法论。
 - 新增 `tools/trading.py` 与 `skills/trading.py`（`trader_playbook`，默认不启用），CLI `--skills trader_playbook` 与 `numbers.trader` 段接入既有 Evidence / 审计 / provenance 链；calculator 忽略 `trader` 输入段。
 - Web 工作台新增“交易员工作台”页签与 `/api/trading/capabilities`、`/api/trading/run`；内置示例配置，输出检查项、级别、数据缺口与交易场景专属风险提示（固定文案，不改写）。
-- 测试 134 → 149 项全通过；契约检查、JS 语法检查、CLI 与 HTTP 冒烟通过。未做：常驻实时监控进程、券商下单接口、历史危机情景内置数据（需社区提供权威数据源后再接入）。
+- 测试 134 → 149 项全通过；契约检查、JS 语法检查、CLI 与 HTTP 冒烟通过。
+
+### 常驻监控与受控下单交付记录（2026-11-27）
+
+- 新增 `monitor.py`：14 类规则（日内异动 / 成本止盈止损 / 追踪止盈 / 放量 / 主力资金流 / 均线 / RSI / MACD / KDJ / 布林 / 跳空 / 公告 / 每日复盘），阈值与输入全部显式配置；同一规则按冷却分钟数去重，告警写入 JSONL 台账，公告首次扫描只建立基线。
+- 新增 `providers/quote.py` 中的日 K provider 与 OHLCV 快照字段；指标口径直接复用 `quant.py`，不在监控层另写一套算法。CLI `monitor`（`--once` / `--loop` / `--max-scans`）与 `alert-list` 可离线运行。
+- 新增 `broker.py`：`BrokerAdapter` 协议 + `PaperBroker` / `ManualBroker` / `LiveAdapter`；`TradeGuard` 强制关联交易计划、附带止损、风险预算仓位上限、整手与追价检查，默认 `dry_run=True`，关闭后仍需显式确认短语。真实券商仅接受调用方注入的官方客户端，本仓库不内置任何券商协议或密钥。网页端默认禁止提交，需 `--allow-paper-submit` 显式开启。
+- Web 工作台新增“监控告警”与“券商下单”页签，以及 `/api/monitor/*`、`/api/broker/*` 接口；审计链记录预演、拒绝原因与提交结果。
+- 测试 149 → 171 项全通过；契约检查、JS 语法检查、CLI 与 HTTP 冒烟通过。仍未做：历史危机情景内置数据（需社区提供权威数据源）、真实券商适配器的具体实现（需持牌 API 与合规授权）。
 
 > 想认领其中一项？直接在对应 issue 评论"认领"，或开一个 PR 草案。

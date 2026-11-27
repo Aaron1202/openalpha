@@ -43,8 +43,11 @@ class HealthTracker:
             ("calculator", "tool"),
             ("quant_engine", "tool"),
             ("trading_engine", "tool"),
+            ("monitor_engine", "tool"),
+            ("broker_guard", "tool"),
             ("cninfo_announcement", "provider"),
             ("eastmoney_quote", "provider"),
+            ("eastmoney_kline", "provider"),
         ):
             self._entries[name] = HealthEntry(name=name, kind=kind)
 

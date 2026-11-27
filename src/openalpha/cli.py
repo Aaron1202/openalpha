@@ -1,4 +1,4 @@
-"""命令行入口：研究、反馈记录、issue 导出。"""
+"""命令行入口：研究、反馈记录、issue 导出、监控告警与受控下单。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from datetime import date
 from pathlib import Path
 from typing import Sequence
 
+from . import broker, monitor
 from .agent import ResearchAgent, create_default_registry
 from .analysis import render_json, render_markdown
 from .calendar import CNTradingCalendar
@@ -82,6 +83,37 @@ def build_parser() -> argparse.ArgumentParser:
         "--event", default="opened", help="触发事件：opened / edited / labeled / ..."
     )
     sync.add_argument("--store", help="反馈台账路径（JSONL）")
+
+    watch = sub.add_parser("monitor", help="按规则扫描行情/公告并写入告警台账")
+    source = watch.add_mutually_exclusive_group(required=True)
+    source.add_argument("--config", help="监控规则配置文件（JSON）")
+    source.add_argument("--rules", help="监控规则配置 JSON 字符串")
+    watch.add_argument("--once", action="store_true", help="只扫描一次（默认）")
+    watch.add_argument("--loop", action="store_true", help="常驻循环扫描")
+    watch.add_argument("--interval", type=int, help="循环间隔秒数，默认取配置中的 scan_interval_seconds")
+    watch.add_argument("--max-scans", type=int, help="循环最多扫描次数（便于测试）")
+    watch.add_argument("--alert-store", help="告警台账路径（JSONL）")
+    watch.add_argument("--seen-store", help="公告基线路径（JSON）")
+
+    alerts = sub.add_parser("alert-list", help="查看告警台账")
+    alerts.add_argument("--limit", type=int, default=50)
+    alerts.add_argument("--alert-store", help="告警台账路径（JSONL）")
+
+    order = sub.add_parser("broker", help="下单风控预演与受控提交（默认纸面）")
+    order.add_argument("--order", required=True, help="订单 JSON：symbol/side/quantity/price/...")
+    order.add_argument("--plan-id", help="交易计划 ID")
+    order.add_argument("--plan", help="交易计划配置 JSON，未登记时自动登记")
+    order.add_argument("--config", help="风控配置 JSON：account_equity/risk_pct/...")
+    order.add_argument("--broker", choices=["paper", "manual"], default="paper")
+    order.add_argument("--submit", action="store_true", help="真正提交；默认只预演")
+    order.add_argument("--confirm", help=f"提交确认短语，默认 {broker.CONFIRM_PHRASE}")
+    order.add_argument("--fill-price", type=float, help="纸面成交价；不提供则用限价")
+    order.add_argument("--no-dry-run", action="store_true", help="关闭预演（仍需显式确认）")
+    order.add_argument("--ledger", help="订单台账路径（JSONL）")
+    order.add_argument("--audit", help="风控审计路径（JSONL）")
+
+    log = sub.add_parser("broker-log", help="查看订单与风控审计")
+    log.add_argument("--audit", help="风控审计路径（JSONL）")
 
     return parser
 
@@ -163,6 +195,92 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"输入错误：{exc}")
             return 2
         print(render_json(report) if args.json else render_markdown(report))
+        return 0
+
+    if args.command == "monitor":
+        try:
+            payload = (
+                json.loads(Path(args.config).read_text(encoding="utf-8"))
+                if args.config
+                else json.loads(args.rules)
+            )
+            rules, interval = monitor.rules_from_dict(payload)
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            print(f"输入错误：{exc}")
+            return 2
+        engine = monitor.MonitorEngine(
+            rules,
+            store=monitor.AlertStore(args.alert_store),
+            seen_store=monitor.SeenStore(args.seen_store),
+        )
+        if args.loop:
+            if args.max_scans is not None and args.max_scans < 1:
+                print("输入错误：--max-scans 必须大于 0")
+                return 2
+            results = monitor.run_forever(
+                engine, args.interval or interval, max_scans=args.max_scans
+            )
+        else:
+            results = [engine.scan_once()]
+        for result in results:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "alert-list":
+        items = monitor.AlertStore(args.alert_store).list(args.limit)
+        if not items:
+            print("暂无告警")
+        for item in items:
+            print(
+                f"{item['triggered_at']}\t{item['level']}\t{item['symbol']}\t"
+                f"{item['kind']}\t{item.get('message', '')[:80]}"
+            )
+        return 0
+
+    if args.command == "broker":
+        try:
+            payload = json.loads(args.order)
+            if not isinstance(payload, dict):
+                raise ValueError("--order 必须是 JSON 对象")
+            if args.plan_id:
+                payload["plan_id"] = args.plan_id
+            order = broker.OrderRequest(**payload)
+            config = json.loads(args.config) if args.config else {}
+            if not isinstance(config, dict):
+                raise ValueError("--config 必须是 JSON 对象")
+            impl = (
+                broker.PaperBroker(args.ledger)
+                if args.broker == "paper"
+                else broker.ManualBroker(args.ledger)
+            )
+            guard = broker.TradeGuard(impl, config, audit=args.audit)
+            guard.dry_run = not args.no_dry_run
+            if args.plan:
+                guard.register_plan(str(payload.get("plan_id") or ""), json.loads(args.plan))
+            if args.submit:
+                result = guard.submit(
+                    order,
+                    confirm=args.confirm or broker.CONFIRM_PHRASE,
+                    fill_price=args.fill_price,
+                )
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(json.dumps(guard.preview(order).to_dict(), ensure_ascii=False, indent=2))
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            print(f"输入错误：{exc}")
+            return 2
+        return 0
+
+    if args.command == "broker-log":
+        items = broker.TradeGuard(broker.PaperBroker(), audit=args.audit).audit_log()
+        if not items:
+            print("暂无下单审计记录")
+        for item in items:
+            status = (item.get("result") or {}).get("status", "")
+            print(
+                f"{item.get('event')}\tapproved={item.get('approved')}\t"
+                f"{status}\t{';'.join(item.get('blocks') or [])[:80]}"
+            )
         return 0
 
     store = FeedbackStore(args.store)

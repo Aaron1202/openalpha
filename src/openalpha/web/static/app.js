@@ -192,6 +192,102 @@ function renderTrading(data) {
   setHTML('trading-result', html);
 }
 
+function renderMonitorRules(data) {
+  var rows = (data.defaults || []).map(function (item) {
+    return '<tr><td>' + esc(item.name) + '</td><td>' + esc(item.threshold || '调用方设定') + '</td>' +
+      '<td>' + esc(item.level) + '</td><td>' + esc(item.note || '') + '</td></tr>';
+  }).join('');
+  setHTML('monitor-rule-list', '<table><thead><tr><th>规则</th><th>默认阈值</th><th>级别</th><th>说明</th></tr></thead><tbody>' +
+    rows + '</tbody></table><p class="hint">支持类型：' + esc((data.kinds || []).join(' / ')) + '</p>' +
+    '<p class="disclaimer-text">' + esc(data.disclaimer) + '</p>');
+}
+
+function renderScan(data) {
+  var html = '<div class="card"><h2>扫描结果</h2><p class="hint">' + esc(data.scanned_at) +
+    ' · 检查 ' + data.rules_checked + ' 条规则</p>';
+  var alerts = data.alerts || [];
+  if (alerts.length) {
+    html += '<table><thead><tr><th>级别</th><th>标的</th><th>规则</th><th>触发内容</th><th>来源 / 时点</th></tr></thead><tbody>';
+    alerts.forEach(function (item) {
+      html += '<tr><td><span class="tag ' + (item.level === 'event' ? 'warn' : '') + '">' + esc(item.level) + '</span></td>' +
+        '<td>' + esc(item.symbol) + '</td><td>' + esc(item.kind) + '</td><td>' + esc(item.message) + '</td>' +
+        '<td>' + esc(item.source) + '<br><span class="hint">' + esc(item.as_of || '') + ' · ' + esc(item.quality) + '</span></td></tr>';
+    });
+    html += '</tbody></table>';
+  } else {
+    html += '<div class="notice">本轮没有告警。</div>';
+  }
+  html += listBlock('数据缺口', data.gaps);
+  html += '<p class="disclaimer-text">' + esc(data.disclaimer) + '</p></div>';
+  setHTML('monitor-scan-result', html);
+}
+
+function renderAlerts(data) {
+  var items = data.items || [];
+  var html = '<table><thead><tr><th>时间</th><th>级别</th><th>标的</th><th>规则</th><th>触发内容</th><th>来源等级</th></tr></thead><tbody>';
+  if (!items.length) html += '<tr><td colspan="6">暂无告警</td></tr>';
+  items.forEach(function (item) {
+    html += '<tr><td>' + esc(item.triggered_at) + '</td><td>' + esc(item.level) + '</td>' +
+      '<td>' + esc(item.symbol) + '</td><td>' + esc(item.kind) + '</td><td>' + esc(item.message) + '</td>' +
+      '<td>' + esc(item.quality || '—') + '</td></tr>';
+  });
+  html += '</tbody></table><p class="disclaimer-text">' + esc(data.disclaimer) + '</p>';
+  setHTML('monitor-alerts', html);
+}
+
+function renderBrokerConfig(data) {
+  var cfg = data.config || {};
+  var summary = Object.keys(cfg).length
+    ? esc(JSON.stringify(cfg))
+    : '未注入账户风控参数；缺失项会在预演中写入数据缺口，不会用占位值代替。';
+  setHTML('broker-config-info', '<div class="notice">默认模式：' + (data.dry_run ? '预演（dry_run）' : '提交') +
+    ' · 网页端纸面提交：' + (data.allow_paper_submit ? '已开启' : '未开启') +
+    ' · 已登记计划：' + esc((data.plans || []).join('、') || '无') + '</div>' +
+    '<p class="hint">风控配置（由启动方注入）：' + summary + '</p>' +
+    '<p class="disclaimer-text">' + esc(data.disclaimer) + '</p>');
+}
+
+function renderBrokerOrder(data) {
+  var decision = data.decision || {};
+  var result = data.result || null;
+  var html = '<div class="card"><h2>风控' + (result ? '与提交' : '预演') + '结果</h2>';
+  html += '<p><span class="tag ' + (decision.approved ? 'ok' : 'error') + '">' +
+    (decision.approved ? '通过' : '拒绝') + '</span> · ' +
+    esc(decision.order ? decision.order.symbol + ' ' + decision.order.side + ' ' + decision.order.quantity : '') + '</p>';
+  var checks = decision.checks || [];
+  if (checks.length) {
+    html += '<table><thead><tr><th>检查项</th><th>结果</th><th>值</th><th>说明</th></tr></thead><tbody>';
+    checks.forEach(function (item) {
+      html += '<tr><td>' + esc(item.label) + '</td><td><span class="tag ' + (item.passed ? 'ok' : 'error') + '">' +
+        (item.passed ? '通过' : '拒绝') + '</span></td><td>' + esc(item.value) + '</td><td>' + esc(item.detail || '') + '</td></tr>';
+    });
+    html += '</tbody></table>';
+  }
+  html += listBlock('拒绝原因', decision.blocks, 'error');
+  html += listBlock('数据缺口', decision.gaps);
+  if (result) {
+    html += '<p class="hint">提交状态：<strong>' + esc(result.status) + '</strong> · ' + esc(result.message) +
+      ' · ' + esc(result.submitted_at) + '</p>';
+  }
+  html += '<p class="disclaimer-text">' + esc(data.disclaimer) + '</p></div>';
+  setHTML('broker-order-result', html);
+}
+
+function renderAudit(data) {
+  var items = data.items || [];
+  var html = '<table><thead><tr><th>事件</th><th>批准</th><th>标的 / 方向</th><th>结果</th><th>拒绝原因</th></tr></thead><tbody>';
+  if (!items.length) html += '<tr><td colspan="5">暂无审计记录</td></tr>';
+  items.forEach(function (item) {
+    var order = item.order || {};
+    html += '<tr><td>' + esc(item.event) + '</td><td>' + esc(item.approved) + '</td>' +
+      '<td>' + esc(order.symbol || '') + ' ' + esc(order.side || '') + '</td>' +
+      '<td>' + esc((item.result || {}).status || '—') + '</td>' +
+      '<td>' + esc((item.blocks || []).join('；')) + '</td></tr>';
+  });
+  html += '</tbody></table><p class="disclaimer-text">' + esc(data.disclaimer) + '</p>';
+  setHTML('broker-audit', html);
+}
+
 function renderQuote(data) {
   if (!data.quote) {
     setHTML('quote-result', '<div class="notice">未取得行情：' +
@@ -344,6 +440,42 @@ async function loadTradingCapabilities() {
   } catch (err) { showError('trading-result', err); }
 }
 
+async function loadMonitorRules() {
+  try { renderMonitorRules(await api('/api/monitor/rules')); }
+  catch (err) { showError('monitor-rule-list', err); }
+}
+
+async function loadAlerts() {
+  try { renderAlerts(await api('/api/monitor/alerts')); }
+  catch (err) { showError('monitor-alerts', err); }
+}
+
+async function loadBrokerConfig() {
+  try { renderBrokerConfig(await api('/api/broker/config')); }
+  catch (err) { showError('broker-config-info', err); }
+}
+
+async function loadBrokerAudit() {
+  try { renderAudit(await api('/api/broker/audit')); }
+  catch (err) { showError('broker-audit', err); }
+}
+
+async function saveMonitorConfig(scanAfter) {
+  try {
+    var config = JSON.parse($('monitor-rules').value);
+    var saved = await api('/api/monitor/config', {
+      method: 'POST', body: JSON.stringify(config)
+    });
+    setHTML('monitor-config-result', '<div class="notice">已保存 ' + saved.count + ' 条规则，间隔 ' + saved.interval + ' 秒。</div>');
+    if (scanAfter) {
+      setHTML('monitor-scan-result', '<div class="notice">正在扫描…</div>');
+      var result = await api('/api/monitor/scan', { method: 'POST', body: JSON.stringify({ config: config }) });
+      renderScan(result);
+      await loadAlerts();
+    }
+  } catch (err) { showError('monitor-config-result', err); }
+}
+
 async function loadHealth() {
   try { renderHealth(await api('/api/health')); } catch (err) { showError('health-table', err); }
 }
@@ -490,6 +622,49 @@ function bindEvents() {
     } catch (err) { showError('trading-result', err); }
   });
 
+  $('monitor-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    await saveMonitorConfig(false);
+  });
+  $('monitor-save-scan').addEventListener('click', async function () {
+    await saveMonitorConfig(true);
+  });
+  $('monitor-refresh').addEventListener('click', loadAlerts);
+
+  $('broker-plan-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    try {
+      var planId = $('broker-plan-id').value.trim();
+      var config = JSON.parse($('broker-plan-config').value);
+      var data = await api('/api/broker/plans', {
+        method: 'POST', body: JSON.stringify({ plan_id: planId, config: config })
+      });
+      setHTML('broker-plan-result', '<div class="notice">交易计划 ' + esc(data.plan_id) + ' 已登记。</div>');
+      await loadBrokerConfig();
+    } catch (err) { showError('broker-plan-result', err); }
+  });
+
+  $('broker-order-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    try {
+      var order = JSON.parse($('broker-order').value);
+      var submit = $('broker-submit-check').checked;
+      var body = {
+        order: order,
+        confirm: $('broker-confirm').value,
+        dry_run: !submit
+      };
+      var data = submit
+        ? await api('/api/broker/submit', { method: 'POST', body: JSON.stringify(body) })
+        : await api('/api/broker/preview', { method: 'POST', body: JSON.stringify(body) });
+      renderBrokerOrder(data);
+      await loadBrokerAudit();
+      await loadHealth();
+    } catch (err) { showError('broker-order-result', err); }
+  });
+
+  $('broker-audit-refresh').addEventListener('click', loadBrokerAudit);
+
   $('health-refresh').addEventListener('click', loadHealth);
   $('feedback-refresh').addEventListener('click', loadFeedback);
 
@@ -528,6 +703,10 @@ document.addEventListener('DOMContentLoaded', function () {
   bindEvents();
   loadOverview();
   loadTradingCapabilities();
+  loadMonitorRules();
+  loadAlerts();
+  loadBrokerConfig();
+  loadBrokerAudit();
   loadHealth();
   loadPortfolios();
   loadFeedback();

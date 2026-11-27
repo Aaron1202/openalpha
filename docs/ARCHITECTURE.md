@@ -27,6 +27,13 @@ Report ──► audit() ──► render_markdown() / render_json() ──► �
        ◄── JSON（证据链 / 缺口 / 来源时点 / 免责声明）
 组合估值 ──► PortfolioStore（本地持仓） + 行情 provider（仅取价，不落盘）
 健康看板 ──► HealthTracker（记录本进程最近一次真实调用）
+
+监控告警 ──► MonitorEngine（规则 + provider） ──► AlertStore（JSONL + 冷却去重）
+        └─ 指标口径复用 quant.py；公告基线由 SeenStore 记录，首次不告警
+
+下单请求 ──► TradeGuard（关联计划 / 止损 / 仓位 / 整手 / 追价） ──► BrokerAdapter
+        └─ 默认 dry_run；纸面撮合只记录台账，真实券商由调用方注入客户端
+        └─ preview / submit / 拒绝原因全部写审计链
 ```
 
 ## 关键约束
@@ -44,6 +51,8 @@ Report ──► audit() ──► render_markdown() / render_json() ──► �
 | 数据源 | `openalpha.providers.base.MarketDataProvider` | 传入 `MarketDataTool(provider)` |
 | 技能 | `openalpha.skills.base.Skill` | `registry.register_skill()` 或 entry point `openalpha.skills` |
 | 交易规则 | `openalpha.trading.run()` / `TradingTool` | `numbers.trader` 段，或 Web `/api/trading/run` |
+| 监控规则 | `openalpha.monitor.MonitorEngine` | `monitor` CLI 配置或 Web `/api/monitor/scan` |
+| 券商适配 | `openalpha.broker.BrokerAdapter` | 构造 `TradeGuard(broker, config)` 时注入；`LiveAdapter` 还需官方客户端与 `allow_live` |
 | 综合器 | `Synthesizer` 可调用对象 | `ResearchAgent(registry, synthesizer=...)` |
 | 反馈导出 | `FeedbackStore` / `render_issue()` | CLI、自定义 CI 或 Web 工作台 |
 | 行情数据源 | `openalpha.providers.base.MarketDataProvider` | 传入 `MarketDataTool` 或工作台 quote provider |
