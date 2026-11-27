@@ -429,6 +429,16 @@ class LocalDatabase:
                 conn.rollback()
                 raise
 
+    def wal_size(self) -> int:
+        """WAL 文件体积（字节）；不存在时为 0。"""
+        if self.path is None:
+            return 0
+        wal = self.path.with_name(self.path.name + "-wal")
+        try:
+            return wal.stat().st_size
+        except OSError:
+            return 0
+
     def _checkpoint_wal(self) -> None:
         """尽量把 WAL 回并主库并截断；失败只忽略（只读库 / 并发读者）。"""
         try:
