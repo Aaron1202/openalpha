@@ -7,5 +7,6 @@ dist/
 .venv/
 venv/
 .openalpha/
+out/pool/
 .workbuddy/
 .DS_Store
