@@ -16,7 +16,11 @@ from .calendar import CNTradingCalendar
 from .feedback import Feedback, FeedbackStore, render_issue, sync_issue
 from .feedback.schema import KINDS
 from .fiscal import FiscalCalendar
-from .providers import CNInfoAnnouncementProvider
+from .providers import (
+    CNInfoAnnouncementProvider,
+    EastmoneyKlineProvider,
+    EastmoneyQuoteProvider,
+)
 from .skills import builtin_skills, register_builtin_skills
 
 
@@ -94,6 +98,18 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument("--max-scans", type=int, help="循环最多扫描次数（便于测试）")
     watch.add_argument("--alert-store", help="告警台账路径（JSONL）")
     watch.add_argument("--seen-store", help="公告基线路径（JSON）")
+    watch.add_argument(
+        "--quote-provider",
+        choices=["eastmoney"],
+        default="eastmoney",
+        help="实时行情源，默认接入东方财富公开行情（真实数据，secondary）",
+    )
+    watch.add_argument(
+        "--kline-provider",
+        choices=["eastmoney"],
+        default="eastmoney",
+        help="日 K 源，默认接入东方财富公开日 K（真实数据，secondary）",
+    )
 
     alerts = sub.add_parser("alert-list", help="查看告警台账")
     alerts.add_argument("--limit", type=int, default=50)
@@ -111,6 +127,11 @@ def build_parser() -> argparse.ArgumentParser:
     order.add_argument("--no-dry-run", action="store_true", help="关闭预演（仍需显式确认）")
     order.add_argument("--ledger", help="订单台账路径（JSONL）")
     order.add_argument("--audit", help="风控审计路径（JSONL）")
+    order.add_argument(
+        "--live-price",
+        action="store_true",
+        help="接入真实行情源：用最新价校验限价偏离，订单未给价时按真实最新价自动定价",
+    )
 
     log = sub.add_parser("broker-log", help="查看订单与风控审计")
     log.add_argument("--audit", help="风控审计路径（JSONL）")
@@ -210,6 +231,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         engine = monitor.MonitorEngine(
             rules,
+            quote_provider=EastmoneyQuoteProvider(),
+            kline_provider=EastmoneyKlineProvider(),
             store=monitor.AlertStore(args.alert_store),
             seen_store=monitor.SeenStore(args.seen_store),
         )
@@ -244,16 +267,32 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ValueError("--order 必须是 JSON 对象")
             if args.plan_id:
                 payload["plan_id"] = args.plan_id
-            order = broker.OrderRequest(**payload)
             config = json.loads(args.config) if args.config else {}
             if not isinstance(config, dict):
                 raise ValueError("--config 必须是 JSON 对象")
+            quote_provider = EastmoneyQuoteProvider() if args.live_price else None
+            live = None
+            if quote_provider is not None:
+                live = broker.resolve_live_price(
+                    quote_provider, str(payload.get("symbol") or "")
+                )
+                if (
+                    payload.get("order_type", "limit") == "limit"
+                    and payload.get("price") is None
+                ):
+                    payload["price"] = live.price
+            order = broker.OrderRequest(**payload)
             impl = (
                 broker.PaperBroker(args.ledger)
                 if args.broker == "paper"
                 else broker.ManualBroker(args.ledger)
             )
-            guard = broker.TradeGuard(impl, config, audit=args.audit)
+            guard = broker.TradeGuard(
+                impl,
+                {**config, "use_live_price": live is not None},
+                audit=args.audit,
+                price_provider=quote_provider,
+            )
             guard.dry_run = not args.no_dry_run
             if args.plan:
                 guard.register_plan(str(payload.get("plan_id") or ""), json.loads(args.plan))
@@ -262,10 +301,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     order,
                     confirm=args.confirm or broker.CONFIRM_PHRASE,
                     fill_price=args.fill_price,
+                    live_price=live,
                 )
                 print(json.dumps(result, ensure_ascii=False, indent=2))
             else:
-                print(json.dumps(guard.preview(order).to_dict(), ensure_ascii=False, indent=2))
+                print(json.dumps(guard.preview(order, live_price=live).to_dict(), ensure_ascii=False, indent=2))
         except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
             print(f"输入错误：{exc}")
             return 2

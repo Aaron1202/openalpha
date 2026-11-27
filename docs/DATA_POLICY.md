@@ -100,6 +100,15 @@
 - **风控闸门**：订单必须关联已登记的交易计划，买入需附带不宽于计划的止损；数量不得超过风险预算反推上限，且逐项检查整手、追价、总仓位与行业集中度。拒绝原因进入审计链，不静默丢弃。
 - **固定提示**：下单相关结果附加 `broker.BROKER_DISCLAIMER`（完整文案不可改写、缩减或省略），项目报告层仍保留下方通用免责声明。
 
+### 真实行情联动口径（v0.10）
+
+- **统一比率口径**：东方财富 `f170` 为放大 100 倍的「百分点」，`EastmoneyQuoteProvider` 将其转为比率（`0.0023` 表示 `+0.23%`）。`change_percent` Evidence 的 `unit` 标为 `ratio`，statement 与工作台前端按百分点展示，监控规则按 `×100` 得到百分点；三者口径一致，禁止把 `0.23%` 写成 `23%`。
+- **取价证据链**：`resolve_live_price()` 只从注入 provider 返回的 `last_price` Evidence 提取数值，同时保留 `source`、`as_of`、`quality`、provider 名与原文 statement，写入 `GuardDecision.checks` / `computed.live_price` 与 `preview` / `submit` 审计事件。缺 `last_price`、取数异常或非正数一律报数据缺口。
+- **真实参考价**：`use_live_price` 开启时，限价偏离校验以真实最新价为基准（`price_deviation_basis = live_price`），不再使用配置里写死的 `reference_price`；订单未填 `price` 时按最新价自动定价。取价失败**直接阻断下单**，不回退旧价、缓存价或占位价。
+- **数据源可核验**：`MonitorEngine.scan_once()` 输出 `data_sources`，列明本轮实际使用的行情/日 K provider 名称、来源文案、等级与接口地址；第三方行情固定 `secondary`，需核实原文。
+- **成交性质**：真实行情只用于规则判定、风控校验与纸面定价。纸面撮合结果 `paper_filled` **不等于真实成交**，本项目从未连接券商、未发送真实资金委托、未使用账户凭据；真实委托需调用方注入持牌券商官方客户端并逐笔显式授权。
+- **本地台账**：告警、订单与审计 JSONL 写在 `.openalpha/`（已 gitignore），不进入仓库；可提交的演练记录见 `reports/live-trade-2026-11-27.md`。
+
 ## 免责声明（固定文案）
 
 > **免责声明**：以上内容基于公开数据和量化分析，仅供参考，不构成投资建议。市场有风险，投资需谨慎。任何投资决策应结合个人风险承受能力、资金状况和投资目标独立判断，必要时咨询持牌专业机构。过往表现不预示未来收益。

@@ -438,10 +438,32 @@ class MonitorEngine:
             "rules_checked": scanned,
             "alerts": [alert.to_dict() for alert in alerts],
             "gaps": gaps,
+            "data_sources": self.data_sources(),
             "disclaimer": DISCLAIMER,
         }
 
     # ---------- 数据获取 ----------
+    def data_sources(self) -> dict[str, Any]:
+        """列出本引擎实际使用的行情源，便于核验扫描是否跑在真实数据上。"""
+
+        def describe(provider: Any) -> dict[str, Any]:
+            return {
+                "name": getattr(provider, "name", type(provider).__name__),
+                "source": getattr(provider, "source", "未标注来源"),
+                "quality": getattr(provider, "quality", "unverified"),
+                "endpoint": getattr(provider, "endpoint", None),
+            }
+
+        return {
+            "quote": describe(self.quote_provider),
+            "kline": describe(self.kline_provider),
+            "announcement": (
+                describe(self.announcement_provider)
+                if self.announcement_provider is not None
+                else None
+            ),
+        }
+
     def _quote(
         self, symbol: str
     ) -> tuple[dict[str, float | None], tuple[str, str | None, str], str | None]:

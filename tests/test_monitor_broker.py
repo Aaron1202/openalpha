@@ -204,7 +204,7 @@ class QuoteProviderTests(unittest.TestCase):
         self.assertEqual(metrics["high"], 101.0)
         self.assertEqual(metrics["prev_close"], 100.0)
         self.assertEqual(metrics["volume"], 12345.0)
-        self.assertEqual(metrics["change_percent"], -0.5)
+        self.assertEqual(metrics["change_percent"], -0.005)
 
     def test_kline_provider_parses_series(self) -> None:
         row = "2026-11-27,10.0,11.0,11.5,9.5,1000,11000"

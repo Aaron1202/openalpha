@@ -133,16 +133,22 @@ class EastmoneyQuoteProvider(_EastmoneyBase):
         for field, metric in _EXTRA_FIELDS.items():
             raw = self._number(data, field)
             if raw is not None:
-                values[metric] = (
-                    raw / 100 if metric in ("change", "change_percent") else raw
-                )
+                if metric == "change":
+                    values[metric] = raw / 100
+                elif metric == "change_percent":
+                    # f170 是放大 100 倍的「百分点」；统一转成比率
+                    # （0.0023 表示 +0.23%），与 monitor 规则、工作台前端
+                    # 和量化模块的收益口径一致，避免把 0.23% 显示成 23%。
+                    values[metric] = raw / 10000
+                else:
+                    values[metric] = raw
 
         price = values["last_price"]
         parts = [f"{name}({ticker}) 最新价 {price:.2f}"]
         if "change" in values:
             parts.append(f"涨跌 {values['change']:+.2f}")
         if "change_percent" in values:
-            parts.append(f"涨跌幅 {values['change_percent']:+.2f}%")
+            parts.append(f"涨跌幅 {values['change_percent'] * 100:+.2f}%")
         parts.append(f"截至 {observed_at}")
 
         evidence = [
@@ -170,15 +176,18 @@ class EastmoneyQuoteProvider(_EastmoneyBase):
         for metric, (label, unit) in labels.items():
             if metric not in values:
                 continue
+            is_percent = metric == "change_percent"
+            shown = values[metric] * 100 if is_percent else values[metric]
+            suffix = "%" if is_percent else ""
             evidence.append(
                 Evidence(
-                    statement=f"{name}({ticker}) {label} {values[metric]:.4f}，截至 {observed_at}",
+                    statement=f"{name}({ticker}) {label} {shown:.4f}{suffix}，截至 {observed_at}",
                     source=self.source,
                     as_of=as_of,
                     metric=metric,
                     quality=self.quality,
                     value=values[metric],
-                    unit=unit,
+                    unit="ratio" if is_percent else unit,
                 )
             )
         return evidence

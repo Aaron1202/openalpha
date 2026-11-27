@@ -43,6 +43,7 @@ class WebApp:
         *,
         root: str | Path | None = None,
         quote_provider: Any | None = None,
+        kline_provider: Any | None = None,
         feedback_store: FeedbackStore | None = None,
         portfolio_store: PortfolioStore | None = None,
         alert_store: monitor.AlertStore | None = None,
@@ -50,17 +51,24 @@ class WebApp:
         broker_config: dict[str, Any] | None = None,
         broker_adapter: Any | None = None,
         allow_paper_submit: bool = False,
+        use_live_price: bool = False,
     ) -> None:
         self.root = Path(root or Path.cwd()).resolve()
         self.health = HealthTracker()
         self.quote_provider = quote_provider or EastmoneyQuoteProvider()
+        self.kline_provider = kline_provider or EastmoneyKlineProvider()
         self.feedback_store = feedback_store or FeedbackStore()
         self.portfolio_store = portfolio_store or PortfolioStore()
         self.alert_store = alert_store or monitor.AlertStore()
         self.seen_store = seen_store or monitor.SeenStore()
         self.allow_paper_submit = bool(allow_paper_submit)
+        self.use_live_price = bool(use_live_price)
+        resolved_config = dict(broker_config or {})
+        resolved_config["use_live_price"] = self.use_live_price
         self.broker_guard = broker.TradeGuard(
-            broker_adapter or broker.PaperBroker(), dict(broker_config or {})
+            broker_adapter or broker.PaperBroker(),
+            resolved_config,
+            price_provider=self.quote_provider,
         )
         self.rules_path = Path(
             os.getenv("OPENALPHA_MONITOR_RULES", str(self.root / ".openalpha" / "monitor_rules.json"))
@@ -156,6 +164,8 @@ class WebApp:
                 }
             if route == "/api/broker/config" and method == "GET":
                 return 200, self._broker_config()
+            if route == "/api/broker/live-price" and method == "GET":
+                return 200, self._broker_live_price(self._query(merged_query, "symbol"))
             if route == "/api/broker/plans" and method == "POST":
                 return 201, self._broker_plan(self._body(body))
             if route == "/api/broker/preview" and method == "POST":
@@ -394,7 +404,7 @@ class WebApp:
         engine = monitor.MonitorEngine(
             rules,
             quote_provider=self.quote_provider,
-            kline_provider=EastmoneyKlineProvider(),
+            kline_provider=self.kline_provider,
             store=self.alert_store,
             seen_store=self.seen_store,
         )
@@ -416,6 +426,12 @@ class WebApp:
             "config": dict(self.broker_guard.config),
             "dry_run": self.broker_guard.dry_run,
             "allow_paper_submit": self.allow_paper_submit,
+            "use_live_price": self.use_live_price,
+            "price_provider": {
+                "name": getattr(self.quote_provider, "name", type(self.quote_provider).__name__),
+                "source": getattr(self.quote_provider, "source", "未标注来源"),
+                "quality": getattr(self.quote_provider, "quality", "unverified"),
+            },
             "confirm_phrase": broker.CONFIRM_PHRASE,
             "plans": sorted(self.broker_guard.plans),
             "disclaimer": broker.BROKER_DISCLAIMER,
@@ -434,28 +450,68 @@ class WebApp:
         self.health.mark_used("broker_guard", detail=f"登记计划 {plan_id}")
         return {"plan_id": plan_id, "plan": result}
 
-    def _order_from(self, payload: dict[str, Any]) -> broker.OrderRequest:
+    def _prepare_order(
+        self, payload: dict[str, Any]
+    ) -> tuple[broker.OrderRequest, broker.LivePrice | None, bool]:
         raw = payload.get("order")
         if raw is None:
             raw = {
                 key: value
                 for key, value in payload.items()
-                if key not in ("plan_id", "confirm", "dry_run", "fill_price")
+                if key
+                not in (
+                    "plan_id", "confirm", "dry_run", "fill_price",
+                    "use_live_price", "live_price",
+                )
             }
         if not isinstance(raw, dict):
             raise ValueError("order 必须是 JSON 对象")
         if payload.get("plan_id") and not raw.get("plan_id"):
             raw = {**raw, "plan_id": payload["plan_id"]}
-        return broker.OrderRequest(**raw)
+        use_live = bool(payload.get("use_live_price", self.use_live_price))
+        live = None
+        if use_live:
+            symbol = str(raw.get("symbol") or "").strip().upper()
+            started = time.perf_counter()
+            try:
+                live = broker.resolve_live_price(self.quote_provider, symbol)
+            except ValueError as exc:
+                self.health.record(
+                    "eastmoney_quote", ok=False, detail=str(exc),
+                    latency_ms=(time.perf_counter() - started) * 1000,
+                )
+                raise
+            self.health.record(
+                "eastmoney_quote", ok=True, detail=f"真实取价 {symbol}",
+                latency_ms=(time.perf_counter() - started) * 1000,
+            )
+            if raw.get("order_type", "limit") == "limit" and raw.get("price") is None:
+                raw = {**raw, "price": live.price}
+        return broker.OrderRequest(**raw), live, use_live
+
+    def _broker_live_price(self, symbol: str) -> dict[str, Any]:
+        symbol = str(symbol or "").strip().upper()
+        if not symbol:
+            raise ValueError("symbol 不能为空")
+        live = broker.resolve_live_price(self.quote_provider, symbol)
+        return {
+            "schema_version": "openalpha.broker/live-price-v1",
+            "live_price": live.to_dict(),
+            "disclaimer": broker.BROKER_DISCLAIMER,
+        }
 
     def _broker_preview(self, payload: dict[str, Any]) -> dict[str, Any]:
-        order = self._order_from(payload)
-        decision = self.broker_guard.preview(order)
+        order, live, use_live = self._prepare_order(payload)
+        decision = self.broker_guard.preview(
+            order, use_live_price=use_live, live_price=live
+        )
         self.health.mark_used("broker_guard", detail=f"风控预演 {order.symbol}")
-        return decision.to_dict()
+        result = decision.to_dict()
+        result["live_price"] = live.to_dict() if live else None
+        return result
 
     def _broker_submit(self, payload: dict[str, Any]) -> dict[str, Any]:
-        order = self._order_from(payload)
+        order, live, use_live = self._prepare_order(payload)
         dry_run = True
         if payload.get("dry_run") is False and self.allow_paper_submit:
             dry_run = False
@@ -466,7 +522,11 @@ class WebApp:
         self.broker_guard.dry_run = dry_run
         try:
             result = self.broker_guard.submit(
-                order, confirm=str(payload.get("confirm") or ""), fill_price=fill_price
+                order,
+                confirm=str(payload.get("confirm") or ""),
+                fill_price=fill_price,
+                use_live_price=use_live,
+                live_price=live,
             )
         finally:
             self.broker_guard.dry_run = previous
@@ -697,9 +757,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="允许网页端在显式确认后提交纸面订单（默认只允许预演）",
     )
+    parser.add_argument(
+        "--live-price",
+        action="store_true",
+        help="监控与下单默认接入东方财富真实行情（secondary，需核实原文）",
+    )
     args = parser.parse_args(argv)
 
-    app = WebApp(root=args.root, allow_paper_submit=args.allow_paper_submit)
+    app = WebApp(
+        root=args.root,
+        allow_paper_submit=args.allow_paper_submit,
+        use_live_price=args.live_price,
+    )
     handler = type("BoundWorkbenchHandler", (WorkbenchHandler,), {"app": app})
     server = ThreadingHTTPServer((args.host, args.port), handler)
     print(f"OpenAlpha 工作台已启动：http://{args.host}:{args.port}")

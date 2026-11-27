@@ -28,12 +28,16 @@ Report ──► audit() ──► render_markdown() / render_json() ──► �
 组合估值 ──► PortfolioStore（本地持仓） + 行情 provider（仅取价，不落盘）
 健康看板 ──► HealthTracker（记录本进程最近一次真实调用）
 
-监控告警 ──► MonitorEngine（规则 + provider） ──► AlertStore（JSONL + 冷却去重）
+监控告警 ──► MonitorEngine（规则 + EastmoneyQuoteProvider / EastmoneyKlineProvider）
+        └──► AlertStore（JSONL + 冷却去重）；scan_once() 输出 data_sources 证明数据真实来源
         └─ 指标口径复用 quant.py；公告基线由 SeenStore 记录，首次不告警
 
-下单请求 ──► TradeGuard（关联计划 / 止损 / 仓位 / 整手 / 追价） ──► BrokerAdapter
-        └─ 默认 dry_run；纸面撮合只记录台账，真实券商由调用方注入客户端
-        └─ preview / submit / 拒绝原因全部写审计链
+下单请求 ──► resolve_live_price()（真实最新价 + 来源/时点/等级/原文证据）
+        └──► TradeGuard（关联计划 / 止损 / 仓位 / 整手 / 追价 / 限价偏离）
+        └──► BrokerAdapter（默认 PaperBroker 纸面撮合）
+        └─ 默认 dry_run；关闭后仍需显式确认短语；真实券商由调用方注入客户端
+        └─ preview / submit / 拒绝原因 / live_price 证据全部写审计链
+        └─ 取价失败直接阻断，不回退到写死的 reference_price 或缓存价
 ```
 
 ## 关键约束

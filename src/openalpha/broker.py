@@ -15,7 +15,7 @@ import math
 import os
 import threading
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
@@ -173,6 +173,76 @@ class GuardDecision:
             "computed": dict(self.computed),
             "disclaimer": BROKER_DISCLAIMER,
         }
+
+
+@dataclass(frozen=True)
+class LivePrice:
+    """真实行情 provider 返回的最新价及其证据链；不含任何推测或占位值。"""
+
+    symbol: str
+    price: float
+    source: str
+    as_of: str | None
+    quality: str
+    statement: str
+    provider: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "symbol": self.symbol,
+            "price": self.price,
+            "source": self.source,
+            "as_of": self.as_of,
+            "quality": self.quality,
+            "statement": self.statement,
+            "provider": self.provider,
+        }
+
+
+class PriceProvider(Protocol):
+    """行情取价协议：fetch 返回带 metric/value/source/as_of/quality 的证据列表。"""
+
+    def fetch(self, ticker: str) -> list[Any]: ...
+
+
+def resolve_live_price(provider: Any, symbol: str) -> LivePrice:
+    """从注入的行情 provider 提取最新价；缺失或非正数一律报错，绝不回退占位价。
+
+    broker 模块本身不联网、不内置任何行情地址：真实取数完全由调用方注入的
+    provider 完成，这里只做证据解析与校验。
+    """
+    if provider is None:
+        raise ValueError("未注入行情 provider，无法取得真实最新价")
+    try:
+        evidence = provider.fetch(symbol)
+    except Exception as exc:  # provider 的 DataUnavailable / 网络异常统一收敛
+        raise ValueError(f"真实行情取价失败（{symbol}）：{exc}") from exc
+    if not evidence:
+        raise ValueError(f"真实行情源未返回 {symbol} 的任何证据")
+    for item in evidence:
+        if getattr(item, "metric", None) != "last_price":
+            continue
+        raw = getattr(item, "value", None)
+        if raw is None:
+            raise ValueError(f"真实行情源返回的 {symbol} 最新价为空")
+        price = _number(raw, "last_price", minimum=0.01)
+        return LivePrice(
+            symbol=symbol,
+            price=price,
+            source=str(getattr(item, "source", "未知行情源")),
+            as_of=getattr(item, "as_of", None),
+            quality=str(getattr(item, "quality", "unverified")),
+            statement=str(getattr(item, "statement", "")),
+            provider=str(getattr(provider, "name", type(provider).__name__)),
+        )
+    raise ValueError(f"真实行情源未返回 {symbol} 的 last_price 指标")
+
+
+def with_live_price(order: OrderRequest, live: LivePrice) -> OrderRequest:
+    """限价单未给价时用真实最新价填充；已给价则原样保留。"""
+    if order.price is not None:
+        return order
+    return replace(order, price=live.price)
 
 
 class _JsonlLedger:
@@ -341,6 +411,7 @@ class TradeGuard:
         config: dict[str, Any] | None = None,
         *,
         audit: str | Path | None = None,
+        price_provider: PriceProvider | None = None,
     ) -> None:
         self.broker = broker
         self.config = dict(config or {})
@@ -348,6 +419,12 @@ class TradeGuard:
         self.plans: dict[str, dict[str, Any]] = {}
         self.dry_run = bool(self.config.get("dry_run", True))
         self.confirm_phrase = str(self.config.get("confirm_phrase") or CONFIRM_PHRASE)
+        self.price_provider = price_provider
+        self.use_live_price = bool(self.config.get("use_live_price", False))
+
+    def live_price(self, symbol: str) -> LivePrice:
+        """按订单标的取一次真实最新价；调用方可复用结果避免重复请求。"""
+        return resolve_live_price(self.price_provider, symbol)
 
     def register_plan(self, plan_id: str, config: dict[str, Any]) -> dict[str, Any]:
         """用交易员规则引擎生成计划并登记；不执行其中任何价位判断。"""
@@ -367,8 +444,33 @@ class TradeGuard:
         }
         return payload
 
-    def preview(self, order: OrderRequest) -> GuardDecision:
+    def preview(
+        self,
+        order: OrderRequest,
+        *,
+        use_live_price: bool | None = None,
+        live_price: LivePrice | None = None,
+    ) -> GuardDecision:
         decision = GuardDecision(True, order)
+        use_live = self.use_live_price if use_live_price is None else bool(use_live_price)
+        live: LivePrice | None = None
+        if use_live:
+            try:
+                live = live_price or self.live_price(order.symbol)
+            except ValueError as exc:
+                decision.add("live_price", "真实行情取价", False, None, str(exc))
+                decision.gaps.append(f"真实行情取价失败：{exc}")
+            else:
+                if live.symbol != order.symbol:
+                    raise ValueError("行情证据与订单标的不一致，拒绝使用")
+                decision.computed["live_price"] = live.to_dict()
+                decision.add(
+                    "live_price",
+                    "真实行情取价",
+                    True,
+                    live.price,
+                    f"{live.provider} · {live.source} · 时点 {live.as_of or '未提供'} · {live.quality}",
+                )
         plan = self.plans.get(str(order.plan_id or ""))
         if plan is None:
             decision.add("plan", "关联交易计划", False, order.plan_id, "订单必须关联已登记的交易计划")
@@ -463,7 +565,7 @@ class TradeGuard:
         else:
             decision.add("lot_size", "整手校验", True, order.quantity)
 
-        reference = self.config.get("reference_price")
+        reference = live.price if live is not None else self.config.get("reference_price")
         if reference is not None and order.price is not None:
             reference = _number(reference, "reference_price", minimum=0.01)
             deviation = abs(order.price - reference) / reference * 100
@@ -473,13 +575,19 @@ class TradeGuard:
                 minimum=0.01,
             )
             decision.computed["price_deviation_pct"] = round(deviation, 3)
+            decision.computed["price_deviation_basis"] = (
+                "live_price" if live is not None else "config"
+            )
+            origin = "真实最新价" if live is not None else "配置参考价"
             decision.add(
                 "price_deviation",
                 "限价偏离不超过阈值",
                 deviation <= max_deviation,
                 round(deviation, 3),
-                f"相对参考价 {reference:.3f} 的偏离上限 {max_deviation:g}%",
+                f"相对{origin} {reference:.3f} 的偏离上限 {max_deviation:g}%",
             )
+        elif use_live and reference is None:
+            decision.gaps.append("启用真实行情取价但未取得参考价：跳过限价偏离校验")
 
         decision.approved = not decision.blocks
         self.audit.append(
@@ -489,6 +597,7 @@ class TradeGuard:
                 "order": order.to_dict(),
                 "blocks": decision.blocks,
                 "gaps": decision.gaps,
+                "live_price": live.to_dict() if live else None,
             }
         )
         return decision
@@ -499,8 +608,12 @@ class TradeGuard:
         *,
         confirm: str | None = None,
         fill_price: float | None = None,
+        use_live_price: bool | None = None,
+        live_price: LivePrice | None = None,
     ) -> dict[str, Any]:
-        decision = self.preview(order)
+        decision = self.preview(
+            order, use_live_price=use_live_price, live_price=live_price
+        )
         if not decision.approved:
             result = OrderResult(
                 order_id=uuid.uuid4().hex[:12],
@@ -528,6 +641,7 @@ class TradeGuard:
         else:
             result = self.broker.place(order, fill_price=fill_price)
 
+        live = decision.computed.get("live_price")
         self.audit.append(
             {
                 "event": "submit",
@@ -537,12 +651,14 @@ class TradeGuard:
                 "order": order.to_dict(),
                 "result": result.to_dict(),
                 "blocks": decision.blocks,
+                "live_price": live,
             }
         )
         return {
             "schema_version": "openalpha.broker/v1",
             "decision": decision.to_dict(),
             "result": result.to_dict(),
+            "live_price": live,
             "disclaimer": BROKER_DISCLAIMER,
         }
 
@@ -558,9 +674,13 @@ __all__ = [
     "CONFIRM_PHRASE",
     "GuardDecision",
     "LiveAdapter",
+    "LivePrice",
     "ManualBroker",
     "OrderRequest",
     "OrderResult",
     "PaperBroker",
+    "PriceProvider",
     "TradeGuard",
+    "resolve_live_price",
+    "with_live_price",
 ]

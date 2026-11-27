@@ -115,4 +115,13 @@
 - Web 工作台新增“监控告警”与“券商下单”页签，以及 `/api/monitor/*`、`/api/broker/*` 接口；审计链记录预演、拒绝原因与提交结果。
 - 测试 149 → 171 项全通过；契约检查、JS 语法检查、CLI 与 HTTP 冒烟通过。仍未做：历史危机情景内置数据（需社区提供权威数据源）、真实券商适配器的具体实现（需持牌 API 与合规授权）。
 
+### 真实行情联动交付记录（2026-11-27，v0.10）
+
+- `monitor` 与 `broker` 统一接入东方财富真实行情：CLI `monitor` 显式注入实时快照与日 K provider，`scan_once()` 输出 `data_sources`（provider 名 / 来源 / 等级 / 接口）；Web 层 `kline_provider` 可注入，启动参数 `--live-price` 默认开启真实取价。
+- `broker.py` 新增 `LivePrice` / `PriceProvider` / `resolve_live_price()` / `with_live_price()`：`TradeGuard` 用真实最新价替代写死的 `reference_price` 做限价偏离校验，订单未填 `price` 时按最新价自动定价；取价证据进入 `checks`、`computed` 与审计链，取价失败直接阻断而不回退旧价。
+- CLI `broker --live-price`、Web `/api/broker/live-price` 与前端「使用真实行情价」开关；前端展示最新价、来源、时点、等级与免责声明。
+- 修正 `change_percent` 口径：东方财富 `f170` 为放大 100 倍的百分点，统一转成比率（`0.0023` = +0.23%），避免 provider / monitor / 前端把 0.23% 显示成 23%。
+- 真实数据演练：真实扫描触发 4 条告警（日内 +0.23%、成本止盈 +5.17%、放量 1.33 倍、日级复盘），真实最新价 1472.36 驱动的风控 10 项检查全部通过，纸面成交 `paper_filled` 100 股 @ 1472.36；完整记录见 `reports/live-trade-2026-11-27.md`。**未连接真实券商、未发送任何真实资金委托。**
+- 测试 171 → 189 项全通过；契约检查、JS 语法检查、demo 与 HTTP 冒烟通过。仍未做：真实券商适配器实现（需持牌 API 与合规授权）、历史危机情景内置数据。
+
 > 想认领其中一项？直接在对应 issue 评论"认领"，或开一个 PR 草案。

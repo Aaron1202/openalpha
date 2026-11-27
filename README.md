@@ -34,6 +34,8 @@ python3 -m openalpha.web.server --port 8765
 # 或安装后：openalpha-web --port 8765
 # 浏览器打开 http://127.0.0.1:8765
 # 如需在网页端显式确认后提交纸面订单，追加 --allow-paper-submit（默认仅预演）
+# 让监控与下单默认接入东方财富真实行情（第三方，secondary，需核实原文）：追加 --live-price
+python3 -m openalpha.web.server --port 8765 --live-price --allow-paper-submit
 ```
 
 命令行示例：
@@ -77,6 +79,17 @@ python3 -m openalpha.cli broker \
   --config '{"account_equity":100000,"risk_pct":1,"dry_run":true}'
 # 纸面提交（不会连接真实券商）：追加 --submit --no-dry-run --confirm CONFIRM-PAPER --fill-price 10.02
 python3 -m openalpha.cli broker-log
+
+# 真实行情联动：monitor 默认取东方财富实时快照 + 日 K，扫描结果带 data_sources 证据
+python3 -m openalpha.cli monitor --rules '{"rules":[{"id":"chg","symbol":"600519","kind":"day_change","threshold":0.2},{"id":"review","symbol":"600519","kind":"daily_review"}],"scan_interval_seconds":300}' --once
+
+# --live-price 取真实最新价校验限价偏离；订单不填 price 时按最新价自动定价，证据写入审计链
+python3 -m openalpha.cli broker \
+  --order '{"symbol":"600519","side":"buy","quantity":100,"stop_price":1399,"plan_id":"p1"}' \
+  --plan '{"symbol":"600519","entry":1472.36,"stop":1400,"target":1600,"catalyst":true,"trend":true,"volume":true,"market_support":"支持","sector_support":"主线","stop_confirm":"收盘破位","on_invalidation":"减半观察"}' \
+  --config '{"account_equity":2000000,"risk_pct":1,"dry_run":false}' \
+  --live-price --submit --no-dry-run --confirm CONFIRM-PAPER
+# 完整真实数据演练记录（含告警、风控检查、成交与审计链）见 reports/live-trade-2026-11-27.md
 
 # 记录一条社区反馈，并导出为 GitHub issue 正文
 python3 -m openalpha.cli feedback-add --kind correction \
@@ -127,13 +140,13 @@ Provider 必须声明 `quality` 契约（仅 `primary` / `secondary`），提交
 - **研究报告**：填写问题、输入数字、时点、标的与技能，直接得到 `openalpha.report/v1` 证据链（结论 / 证据 / 缺口 / 审计标记 / 分歧 / 免责声明）。
 - **量化分析**：粘贴价格或收益序列，勾选指标，结果按证据口径标注来源与时点，并附输入序列走势图。
 - **交易员工作台**：七项交易规则任选，内置示例配置，输出检查项、级别、数据缺口与交易场景专属风险提示。
-- **监控告警**：配置 14 类可计算规则（日内异动、成本止盈止损、追踪止盈、放量、主力资金流、均线/RSI/MACD/KDJ/布林、跳空、公告、每日复盘），单次扫描或由 CLI 按间隔常驻；同规则冷却去重，告警写入本地 JSONL 台账，公告首次扫描只建立基线。主力资金流数值由调用方显式提供，无数据时写缺口。
-- **券商下单**：默认纸面预演。订单必须关联已登记的交易计划，买入需附带不宽于计划的止损，数量不得超过风险预算法上限，整手、追价与集中度逐项检查；网页端默认禁止提交，CLI 关闭 dry-run 后仍需显式确认短语。真实券商只提供适配器协议，须由调用方注入官方客户端，工具不内置任何券商协议或密钥。
+- **监控告警**：配置 14 类可计算规则（日内异动、成本止盈止损、追踪止盈、放量、主力资金流、均线/RSI/MACD/KDJ/布林、跳空、公告、每日复盘），单次扫描或由 CLI 按间隔常驻；同规则冷却去重，告警写入本地 JSONL 台账，公告首次扫描只建立基线。默认接入东方财富实时快照与日 K，扫描结果带 `data_sources` 字段列明 provider、来源与等级。主力资金流数值由调用方显式提供，无数据时写缺口。
+- **券商下单**：默认纸面预演。订单必须关联已登记的交易计划，买入需附带不宽于计划的止损，数量不得超过风险预算法上限，整手、追价与集中度逐项检查；网页端默认禁止提交，CLI 关闭 dry-run 后仍需显式确认短语。勾选「使用真实行情价」或传 `use_live_price` 后，以真实最新价替代写死的 `reference_price` 做限价偏离校验，订单未填 `price` 时按最新价自动定价；取价证据（provider / 来源 / 时点 / 等级 / 原文）写入风控检查与审计链，取价失败直接阻断而非回退旧价。真实券商只提供适配器协议，须由调用方注入官方客户端，工具不内置任何券商协议或密钥。
 - **行情与组合**：A 股实时行情来自东方财富公开接口（第三方，非一手来源，标注“需核实原文”）；日 K 序列仅供指标类监控规则使用；组合持仓与现金只保存在本地 JSON，估值时才请求行情，失败持仓写入缺口。
 - **数据源健康**：展示每个 provider / 工具的最近调用状态、耗时、失败次数与原因；进程重启后重置为未调用。
 - **反馈闭环**：录入反馈、生成 issue 正文、模拟 issue 同步与状态标签流转，和 GitHub Action 共用同一套台账解析逻辑。
 
-常用接口：`/api/overview`、`/api/research`、`/api/quant`、`/api/trading/capabilities`、`/api/trading/run`、`/api/monitor/rules`、`/api/monitor/config`、`/api/monitor/scan`、`/api/monitor/alerts`、`/api/broker/config`、`/api/broker/plans`、`/api/broker/preview`、`/api/broker/submit`、`/api/broker/orders`、`/api/broker/audit`、`/api/quote`、`/api/portfolios`、`/api/health`、`/api/feedback`。行情当前只覆盖 6 位 A 股代码；接口无数据或网络失败时返回数据缺口，不返回缓存价或占位价。工作台前端浅底深字、红涨绿跌，所有页面底部固定显示免责声明。
+常用接口：`/api/overview`、`/api/research`、`/api/quant`、`/api/trading/capabilities`、`/api/trading/run`、`/api/monitor/rules`、`/api/monitor/config`、`/api/monitor/scan`、`/api/monitor/alerts`、`/api/broker/config`、`/api/broker/live-price`、`/api/broker/plans`、`/api/broker/preview`、`/api/broker/submit`、`/api/broker/orders`、`/api/broker/audit`、`/api/quote`、`/api/portfolios`、`/api/health`、`/api/feedback`。行情当前只覆盖 6 位 A 股代码；接口无数据或网络失败时返回数据缺口，不返回缓存价或占位价。工作台前端浅底深字、红涨绿跌，所有页面底部固定显示免责声明。
 
 ## 项目结构
 
@@ -145,8 +158,8 @@ src/openalpha/
   asof.py            # 时点结构化解析（日期/月/季度/半年/年/区间）
   quant.py           # 量化计算核心：收益/风险/技术指标，严格输入校验
   trading.py         # 资深交易员规则：计划/仓位/止损/体检/压力/监控/复盘
-  monitor.py         # 常驻监控告警：规则判定、冷却去重、JSONL 台账
-  broker.py          # 券商适配协议、默认纸面撮合、下单风控闸门与审计
+  monitor.py         # 常驻监控告警：规则判定、冷却去重、JSONL 台账、data_sources 证据
+  broker.py          # 券商适配协议、真实行情取价（LivePrice）、纸面撮合、风控闸门与审计
   calendar.py        # 交易日历协议与周末校验实现
   fiscal.py          # 可配置财年与对齐检查
   portfolio.py       # 本地组合台账与按需估值（不落盘外部价格）
@@ -171,7 +184,7 @@ docs/                # 架构、插件指南、数据规范
 
 ## 路线图
 
-见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.9（P0 + P1 + 六项内置技能 + 反馈自动同步 + 本地一体化工作台 + 资深交易员规则 + 常驻监控与受控下单）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、六个内置技能、反馈 issue 自动同步、A 股行情与日 K provider、本地组合、数据源健康看板、14 类常驻监控告警与默认纸面的券商下单适配层均可用；社区评测数据集与更丰富市场的数据源仍在共建。技能默认不启用，用 `--skills all` 或注册接口开启。真实券商下单接口需调用方自行注入持牌券商官方客户端，本仓库不内置任何券商协议或密钥。
+见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.10（P0 + P1 + 六项内置技能 + 反馈自动同步 + 本地一体化工作台 + 资深交易员规则 + 常驻监控与受控下单 + 真实行情联动）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、六个内置技能、反馈 issue 自动同步、A 股行情与日 K provider、本地组合、数据源健康看板、14 类常驻监控告警与默认纸面的券商下单适配层均可用；监控与下单已接入东方财富真实行情，取价证据进入风控检查与审计链，真实数据演练记录见 [reports/live-trade-2026-11-27.md](reports/live-trade-2026-11-27.md)。社区评测数据集与更丰富市场的数据源仍在共建。技能默认不启用，用 `--skills all` 或注册接口开启。真实券商下单接口需调用方自行注入持牌券商官方客户端，本仓库不内置任何券商协议或密钥，也从未发送真实资金委托。
 
 ## 许可
 

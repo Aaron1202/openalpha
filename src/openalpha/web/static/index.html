@@ -148,8 +148,10 @@
     <section class="panel" id="tab-broker">
       <div class="card">
         <h2>券商下单适配层</h2>
-        <p class="hint">网页端默认只做风控预演；如需纸面提交，启动时加 --allow-paper-submit 并输入确认短语。真实券商必须由调用方注入官方客户端，本工具不内置任何券商协议、地址或密钥。</p>
+        <p class="hint">网页端默认只做风控预演；如需纸面提交，启动时加 --allow-paper-submit 并输入确认短语。真实券商必须由调用方注入官方客户端，本工具不内置任何券商协议、地址或密钥。勾选「使用真实行情价」后，风控参考价取自东方财富公开接口（第三方，secondary，需核实原文），订单未填 price 时按最新价自动定价；取数只用于预演与纸面撮合，不发送任何真实资金委托。</p>
         <div id="broker-config-info" class="result"></div>
+        <div class="section-head"><h2>真实行情取价</h2><button id="broker-live-refresh">取一次最新价</button></div>
+        <div id="broker-live-price" class="result"><div class="notice">点击「取一次最新价」查看当前最新价与证据链。</div></div>
       </div>
       <div class="grid two">
         <div class="card">
@@ -185,6 +187,7 @@
   "plan_id": "plan-1"
 }</textarea></label>
             <label>确认短语<input id="broker-confirm" value="CONFIRM-PAPER"></label>
+            <label class="check"><input type="checkbox" id="broker-live-check"> 使用真实行情价校验 / 自动定价</label>
             <label class="check"><input type="checkbox" id="broker-submit-check"> 提交（不勾选仅预演）</label>
             <div class="wide actions"><button type="submit" class="primary">运行风控</button></div>
           </form>

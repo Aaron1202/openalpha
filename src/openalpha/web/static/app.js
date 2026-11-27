@@ -205,6 +205,12 @@ function renderMonitorRules(data) {
 function renderScan(data) {
   var html = '<div class="card"><h2>扫描结果</h2><p class="hint">' + esc(data.scanned_at) +
     ' · 检查 ' + data.rules_checked + ' 条规则</p>';
+  var ds = data.data_sources || {};
+  if (ds.quote || ds.kline) {
+    html += '<p class="hint">数据源：行情 ' + esc((ds.quote || {}).name || '—') +
+      '（' + esc((ds.quote || {}).quality || '—') + '） · 日 K ' +
+      esc((ds.kline || {}).name || '—') + '（' + esc((ds.kline || {}).quality || '—') + '）</p>';
+  }
   var alerts = data.alerts || [];
   if (alerts.length) {
     html += '<table><thead><tr><th>级别</th><th>标的</th><th>规则</th><th>触发内容</th><th>来源 / 时点</th></tr></thead><tbody>';
@@ -240,9 +246,13 @@ function renderBrokerConfig(data) {
   var summary = Object.keys(cfg).length
     ? esc(JSON.stringify(cfg))
     : '未注入账户风控参数；缺失项会在预演中写入数据缺口，不会用占位值代替。';
+  var provider = data.price_provider || {};
   setHTML('broker-config-info', '<div class="notice">默认模式：' + (data.dry_run ? '预演（dry_run）' : '提交') +
     ' · 网页端纸面提交：' + (data.allow_paper_submit ? '已开启' : '未开启') +
+    ' · 真实行情价：' + (data.use_live_price ? '默认启用' : '按需勾选') +
     ' · 已登记计划：' + esc((data.plans || []).join('、') || '无') + '</div>' +
+    '<p class="hint">行情源：' + esc(provider.name || '—') + ' · ' + esc(provider.source || '—') +
+    ' · 等级 ' + esc(provider.quality || '—') + '</p>' +
     '<p class="hint">风控配置（由启动方注入）：' + summary + '</p>' +
     '<p class="disclaimer-text">' + esc(data.disclaimer) + '</p>');
 }
@@ -254,6 +264,14 @@ function renderBrokerOrder(data) {
   html += '<p><span class="tag ' + (decision.approved ? 'ok' : 'error') + '">' +
     (decision.approved ? '通过' : '拒绝') + '</span> · ' +
     esc(decision.order ? decision.order.symbol + ' ' + decision.order.side + ' ' + decision.order.quantity : '') + '</p>';
+  var live = data.live_price || (decision.computed || {}).live_price;
+  if (live) {
+    html += '<div class="notice">真实行情价：<strong>' + esc(live.price) + '</strong> CNY · ' +
+      esc(live.provider) + ' · ' + esc(live.symbol) + '</div>' +
+      '<p class="hint">' + esc(live.statement) + '</p>' +
+      '<p class="hint">来源：' + esc(live.source) + ' · 时点 ' + esc(live.as_of || '—') +
+      ' · 等级 ' + esc(live.quality) + '</p>';
+  }
   var checks = decision.checks || [];
   if (checks.length) {
     html += '<table><thead><tr><th>检查项</th><th>结果</th><th>值</th><th>说明</th></tr></thead><tbody>';
@@ -455,6 +473,23 @@ async function loadBrokerConfig() {
   catch (err) { showError('broker-config-info', err); }
 }
 
+async function loadBrokerLivePrice() {
+  var symbol = '';
+  try { symbol = (JSON.parse($('broker-order').value) || {}).symbol || ''; }
+  catch (e) { symbol = ''; }
+  try {
+    setHTML('broker-live-price', '<div class="notice">正在从真实行情源取价…</div>');
+    var data = await api('/api/broker/live-price?symbol=' + encodeURIComponent(symbol || '600519'));
+    var live = data.live_price || {};
+    setHTML('broker-live-price', '<div class="notice">最新价 <strong>' + esc(live.price) +
+      '</strong> CNY · ' + esc(live.symbol) + ' · ' + esc(live.provider) + '</div>' +
+      '<p class="hint">' + esc(live.statement) + '</p>' +
+      '<p class="hint">来源：' + esc(live.source) + ' · 时点 ' + esc(live.as_of || '—') +
+      ' · 等级 ' + esc(live.quality) + '</p>' +
+      '<p class="disclaimer-text">' + esc(data.disclaimer) + '</p>');
+  } catch (err) { showError('broker-live-price', err); }
+}
+
 async function loadBrokerAudit() {
   try { renderAudit(await api('/api/broker/audit')); }
   catch (err) { showError('broker-audit', err); }
@@ -652,7 +687,8 @@ function bindEvents() {
       var body = {
         order: order,
         confirm: $('broker-confirm').value,
-        dry_run: !submit
+        dry_run: !submit,
+        use_live_price: $('broker-live-check').checked
       };
       var data = submit
         ? await api('/api/broker/submit', { method: 'POST', body: JSON.stringify(body) })
@@ -664,6 +700,7 @@ function bindEvents() {
   });
 
   $('broker-audit-refresh').addEventListener('click', loadBrokerAudit);
+  $('broker-live-refresh').addEventListener('click', loadBrokerLivePrice);
 
   $('health-refresh').addEventListener('click', loadHealth);
   $('feedback-refresh').addEventListener('click', loadFeedback);

@@ -78,7 +78,7 @@ class QuoteProviderTests(unittest.TestCase):
         self.assertIn("截至", items[0].statement)
         self.assertIn("贵州茅台", items[0].statement)
         change = next(item for item in items if item.metric == "change_percent")
-        self.assertAlmostEqual(change.value, 0.23)
+        self.assertAlmostEqual(change.value, 0.0023)
 
     def test_secid_mapping(self):
         self.assertEqual(EastmoneyQuoteProvider.secid("600519"), "1.600519")
