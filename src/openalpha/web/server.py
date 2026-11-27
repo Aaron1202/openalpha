@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .. import __version__
+from .. import __version__, trading
 from ..agent import ResearchAgent, create_default_registry
 from ..feedback import Feedback, FeedbackStore, render_issue, sync_issue
 from ..health import HealthTracker
@@ -111,6 +111,15 @@ class WebApp:
                 return 200, self._research(self._body(body))
             if route == "/api/quant" and method == "POST":
                 return 200, self._quant(self._body(body))
+            if route == "/api/trading/capabilities" and method == "GET":
+                return 200, {
+                    "items": [
+                        {"name": name, "description": self._trading_label(name)}
+                        for name in sorted(trading.CAPABILITIES)
+                    ]
+                }
+            if route == "/api/trading/run" and method == "POST":
+                return 200, self._trading(self._body(body))
             if route == "/api/quote" and method == "GET":
                 return 200, self._quote(self._query(merged_query, "ticker"))
             if route == "/api/portfolios" and method == "GET":
@@ -149,6 +158,7 @@ class WebApp:
                 "带证据链的研究报告",
                 "五个内置分析技能",
                 "量化指标与技术指标",
+                "资深交易员规则（计划/仓位/止损/体检/压力/监控/复盘）",
                 "实时行情与本地组合",
                 "数据源健康看板",
                 "反馈 issue 闭环",
@@ -247,6 +257,30 @@ class WebApp:
             "quality": "unverified",
             "disclaimer": DISCLAIMER,
         }
+
+    @staticmethod
+    def _trading_label(capability: str) -> str:
+        labels = {
+            "trade_plan": "交易计划：入场依据、分仓、止盈止损、失效条件",
+            "position_size": "仓位反推：风险预算 ÷ 止损距离，含集中度检查",
+            "stop_plan": "三维止损：价格 / 逻辑 / 时间，含触发动作",
+            "portfolio_checkup": "持仓体检：组合画像、分层与调整优先级",
+            "stress_test": "压力测试：按调用方情景计算组合冲击与止损触发",
+            "monitor_rules": "监控规则：14 类预警阈值与分级",
+            "journal_review": "交易复盘：胜率、盈亏比、纪律执行率",
+        }
+        return labels.get(capability, capability)
+
+    def _trading(self, payload: dict[str, Any]) -> dict[str, Any]:
+        capability = str(payload.get("capability") or "").strip()
+        config = payload.get("config")
+        if config is None:
+            config = {key: value for key, value in payload.items() if key != "capability"}
+        if not isinstance(config, dict):
+            raise ValueError("config 必须是 JSON 对象")
+        outcome = trading.run(capability, config)
+        self.health.mark_used("trading_engine", detail=f"{capability} 规则检查")
+        return outcome.to_dict()
 
     def _quote(self, ticker: str) -> dict[str, Any]:
         ticker = ticker.strip()

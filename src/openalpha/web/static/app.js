@@ -13,6 +13,49 @@ var LABELS = {
   sma: 'SMA', ema: 'EMA', rsi: 'RSI', macd: 'MACD', bollinger: '布林带'
 };
 
+var TRADING_EXAMPLES = {
+  trade_plan: {
+    symbol: '示例标的', position: '趋势中继', catalyst: true, trend: true, volume: true,
+    market_support: '支持', sector_support: '主线', entry: 10, stop: 9.2, target: 12,
+    stop_confirm: '收盘破位', on_invalidation: '减半观察', horizon_days: 10
+  },
+  position_size: {
+    account_equity: 100000, entry: 10, stop: 9.2, risk_pct: 1,
+    existing_exposure_pct: 30, max_exposure_pct: 60,
+    sector_exposure_pct: 10, max_sector_pct: 30
+  },
+  stop_plan: {
+    symbol: '示例标的', entry: 10, stop_price: 9.2, stop_confirm: '收盘破位',
+    logic_breaks: ['核心催化落空', '板块转弱'], time_stop_days: 10,
+    action_on_trigger: '减半观察', atr: 0.8, cost_basis: 10.5
+  },
+  portfolio_checkup: {
+    positions: [
+      { ticker: 'A', weight_pct: 35, sector: '科技', style: '成长', volatility_pct: 22, logic_score: 4, trend_score: 4 },
+      { ticker: 'B', weight_pct: 25, sector: '科技', style: '成长', volatility_pct: 20, logic_score: 2, trend_score: 2 },
+      { ticker: 'C', weight_pct: 20, sector: '消费', style: '价值', volatility_pct: 12, logic_score: 4, trend_score: 3 }
+    ]
+  },
+  stress_test: {
+    positions: [
+      { ticker: 'A', weight_pct: 35, stop_pct: 8 },
+      { ticker: 'B', weight_pct: 25, stop_pct: 8 }
+    ],
+    scenarios: [
+      { name: '指数下跌 10%', shocks: { A: -12, B: -9 } },
+      { name: '流动性收紧', shocks: { A: -18, B: -14 } }
+    ]
+  },
+  monitor_rules: { symbol: '示例标的', asset_type: 'A股', cost_basis: 10, avg_volume: 50000 },
+  journal_review: {
+    trades: [
+      { symbol: 'A', pnl: 1200, holding_days: 3, followed_plan: true },
+      { symbol: 'B', pnl: -800, holding_days: 12, followed_plan: false },
+      { symbol: 'C', pnl: 600, holding_days: 4, followed_plan: true }
+    ]
+  }
+};
+
 function $(id) { return document.getElementById(id); }
 
 function esc(value) {
@@ -127,6 +170,26 @@ function renderQuant(data) {
     try { chart = drawLine(JSON.parse($('quant-prices').value)); } catch (e) { chart = ''; }
   }
   if (chart) $('quant-result').insertAdjacentHTML('beforeend', chart);
+}
+
+function renderTrading(data) {
+  var items = data.items || [];
+  var html = '<div class="card"><h2>' + esc(data.capability) + ' · 规则检查结果</h2>';
+  if (items.length) {
+    html += '<table><thead><tr><th>检查项</th><th>结果</th><th>级别</th><th>说明</th></tr></thead><tbody>';
+    items.forEach(function (item) {
+      var tagClass = item.level === 'block' ? 'error' : (item.level === 'warn' ? 'warn' : '');
+      html += '<tr><td>' + esc(item.label) + '</td><td>' + esc(item.value) + '</td>' +
+        '<td><span class="tag ' + tagClass + '">' + esc(item.level) + '</span></td>' +
+        '<td>' + esc(item.detail || '') + '</td></tr>';
+    });
+    html += '</tbody></table>';
+  } else {
+    html += '<div class="notice">没有规则输出，请查看数据缺口。</div>';
+  }
+  html += listBlock('数据缺口', data.gaps);
+  html += '<p class="disclaimer-text">' + esc(data.disclaimer) + '</p></div>';
+  setHTML('trading-result', html);
 }
 
 function renderQuote(data) {
@@ -268,6 +331,19 @@ async function loadOverview() {
   } catch (err) { showError('overview-cards', err); }
 }
 
+async function loadTradingCapabilities() {
+  try {
+    var data = await api('/api/trading/capabilities');
+    var select = $('trading-capability');
+    select.innerHTML = data.items.map(function (item) {
+      return '<option value="' + esc(item.name) + '">' + esc(item.name) + ' · ' + esc(item.description) + '</option>';
+    }).join('');
+    var first = data.items[0] ? data.items[0].name : '';
+    $('trading-config').value = JSON.stringify(TRADING_EXAMPLES[first] || {}, null, 2);
+    $('trading-desc').textContent = data.items[0] ? data.items[0].description : '';
+  } catch (err) { showError('trading-result', err); }
+}
+
 async function loadHealth() {
   try { renderHealth(await api('/api/health')); } catch (err) { showError('health-table', err); }
 }
@@ -390,6 +466,30 @@ function bindEvents() {
     } catch (err) { showError('holding-result', err); }
   });
 
+  $('trading-capability').addEventListener('change', function () {
+    var name = $('trading-capability').value;
+    $('trading-config').value = JSON.stringify(TRADING_EXAMPLES[name] || {}, null, 2);
+    var options = $('trading-capability').options;
+    for (var i = 0; i < options.length; i++) {
+      if (options[i].value === name) $('trading-desc').textContent = options[i].text;
+    }
+  });
+
+  $('trading-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    try {
+      var capability = $('trading-capability').value;
+      var config = JSON.parse($('trading-config').value || '{}');
+      setHTML('trading-result', '<div class="notice">正在运行规则检查…</div>');
+      var data = await api('/api/trading/run', {
+        method: 'POST',
+        body: JSON.stringify({ capability: capability, config: config })
+      });
+      renderTrading(data);
+      await loadHealth();
+    } catch (err) { showError('trading-result', err); }
+  });
+
   $('health-refresh').addEventListener('click', loadHealth);
   $('feedback-refresh').addEventListener('click', loadFeedback);
 
@@ -427,6 +527,7 @@ function bindEvents() {
 document.addEventListener('DOMContentLoaded', function () {
   bindEvents();
   loadOverview();
+  loadTradingCapabilities();
   loadHealth();
   loadPortfolios();
   loadFeedback();

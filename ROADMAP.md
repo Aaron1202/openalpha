@@ -99,4 +99,12 @@
 - 新增 `portfolio.py` 与 `health.py`：组合持仓与现金只保存在本地 JSON，估值时才取价且外部价格不落盘；健康看板记录最后一次真实调用的状态、耗时与失败原因。
 - 测试由 118 项增至 134 项；新增行情解析、组合缺口、API 端到端、静态路径穿越防护等回归测试。剩余待共建项：社区评测数据集、更多市场/交易所行情 provider 与交易时段校验。
 
+### 资深交易员能力交付记录（2026-11-27）
+
+- 新增 `trading.py`：七项可复核规则——`trade_plan`（交易计划）、`position_size`（仓位反推）、`stop_plan`（三维止损）、`portfolio_checkup`（持仓体检）、`stress_test`（压力测试）、`monitor_rules`（14 类监控阈值）、`journal_review`（交易复盘）。纯标准库，严格输入校验，缺失输入写入 gaps。
+- 设计决定：规则引擎不预测行情、不代替方向判断。价位/权重/评分/冲击均由调用方提供；分仓比例与预警阈值只作为方法论默认值。环境不支持时明确输出“不执行或降仓”，触发后禁止重新评估持有理由，成本价脱锚提示来自止损纪律方法论。
+- 新增 `tools/trading.py` 与 `skills/trading.py`（`trader_playbook`，默认不启用），CLI `--skills trader_playbook` 与 `numbers.trader` 段接入既有 Evidence / 审计 / provenance 链；calculator 忽略 `trader` 输入段。
+- Web 工作台新增“交易员工作台”页签与 `/api/trading/capabilities`、`/api/trading/run`；内置示例配置，输出检查项、级别、数据缺口与交易场景专属风险提示（固定文案，不改写）。
+- 测试 134 → 149 项全通过；契约检查、JS 语法检查、CLI 与 HTTP 冒烟通过。未做：常驻实时监控进程、券商下单接口、历史危机情景内置数据（需社区提供权威数据源后再接入）。
+
 > 想认领其中一项？直接在对应 issue 评论"认领"，或开一个 PR 草案。

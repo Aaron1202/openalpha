@@ -42,6 +42,7 @@ class HealthTracker:
             ("local_notes", "tool"),
             ("calculator", "tool"),
             ("quant_engine", "tool"),
+            ("trading_engine", "tool"),
             ("cninfo_announcement", "provider"),
             ("eastmoney_quote", "provider"),
         ):

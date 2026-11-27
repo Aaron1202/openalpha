@@ -247,6 +247,7 @@ class BuiltinSkillIntegrationTests(unittest.TestCase):
                 "debate",
                 "backtest_overfit",
                 "quantitative",
+                "trader_playbook",
             },
         )
 

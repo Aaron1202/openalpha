@@ -60,6 +60,11 @@ python3 -m openalpha.cli research "量化分析" --skills quantitative \
   --numbers '{"quant":{"prices":[100,110,99,108.9,120,132],"indicators":["cumulative_return","volatility","max_drawdown","sharpe","sma"],"params":{"sma":{"period":5}}}}' \
   --as-of 2026-11-27 --json
 
+# 资深交易员规则：仓位由风险预算反推，缺失的集中度输入会写入数据缺口
+python3 -m openalpha.cli research "仓位检查" --skills trader_playbook \
+  --numbers '{"trader":{"capability":"position_size","config":{"account_equity":100000,"entry":10,"stop":9.2,"risk_pct":1,"existing_exposure_pct":30,"max_exposure_pct":60}}}' \
+  --as-of 2026-11-27 --json
+
 # 记录一条社区反馈，并导出为 GitHub issue 正文
 python3 -m openalpha.cli feedback-add --kind correction \
   --content "PE 时点应标注为 2026Q2" --target "投研报告：按给定输入计算 PE"
@@ -86,17 +91,34 @@ Provider 必须声明 `quality` 契约（仅 `primary` / `secondary`），提交
 
 用 `indicators` 选择需要的指标，`params` 传各指标参数；不传则计算全部可算指标。序列为空、含非数/非正数、周期超过序列长度时会写入数据缺口，**不会生成任何占位数字**；只有 `returns` 而没有 `prices` 时，依赖价格区间的最大回撤、卡玛与技术指标会被明确跳过。这些数据未经外部核实，不能等同于真实行情——接入真实行情 provider 前，它们只适合做方法论演示与口径校验。
 
+### 资深交易员规则
+
+`trader_playbook` 技能（默认不启用）把资深交易员的能力拆成七项可复核规则，全部通过 `--numbers.trader` 提供显式输入：
+
+| 能力 | 解决什么 | 关键口径 |
+| --- | --- | --- |
+| `trade_plan` | 交易计划 | 入场依据四要素、分仓路径、止盈止损、失效条件；环境不支持时明确“不执行” |
+| `position_size` | 仓位决策 | 风险预算 ÷ 止损距离反推股数；检查总仓位与行业集中度；止损距离是分母 |
+| `stop_plan` | 止损纪律 | 价格 / 逻辑 / 时间三维止损、触发动作顺序、噪音插针区分、成本价脱锚提示 |
+| `portfolio_checkup` | 持仓体检 | 组合画像、行业/风格集中、核心/稳定器/观察/问题仓分层、调整优先级 |
+| `stress_test` | 压力测试 | 按调用方情景与权重计算组合冲击和止损触发；不内置历史危机数据 |
+| `monitor_rules` | 监控告警 | 14 类预警阈值与盘中/日级/事件级分级；缺成本价/均量时标注缺口 |
+| `journal_review` | 交易复盘 | 胜率、盈亏比、单笔期望、最大连续亏损、计划执行率、处置效应 |
+
+这些规则**不预测行情、不替使用者做方向判断**：价位、权重、评分、冲击幅度均由调用方显式提供；方法论默认值（如试错仓 10–20%）只作为纪律模板。交易计划类结果固定附加交易场景专属风险提示，报告层仍保留通用免责声明。Web 工作台提供“交易员工作台”页签和 `/api/trading/capabilities`、`/api/trading/run` 接口。
+
 ### 本地 Web 工作台（金融一体化）
 
 `openalpha.web` 用标准库 HTTP 服务把现有能力接到一个本地控制台，无第三方运行时依赖，服务默认绑定 `127.0.0.1`：
 
 - **研究报告**：填写问题、输入数字、时点、标的与技能，直接得到 `openalpha.report/v1` 证据链（结论 / 证据 / 缺口 / 审计标记 / 分歧 / 免责声明）。
 - **量化分析**：粘贴价格或收益序列，勾选指标，结果按证据口径标注来源与时点，并附输入序列走势图。
+- **交易员工作台**：七项交易规则任选，内置示例配置，输出检查项、级别、数据缺口与交易场景专属风险提示。
 - **行情与组合**：A 股实时行情来自东方财富公开接口（第三方，非一手来源，标注“需核实原文”）；组合持仓与现金只保存在本地 JSON，估值时才请求行情，失败持仓写入缺口。
 - **数据源健康**：展示每个 provider / 工具的最近调用状态、耗时、失败次数与原因；进程重启后重置为未调用。
 - **反馈闭环**：录入反馈、生成 issue 正文、模拟 issue 同步与状态标签流转，和 GitHub Action 共用同一套台账解析逻辑。
 
-常用接口：`/api/overview`、`/api/research`、`/api/quant`、`/api/quote`、`/api/portfolios`、`/api/health`、`/api/feedback`。行情当前只覆盖 6 位 A 股代码；接口无数据或网络失败时返回数据缺口，不返回缓存价或占位价。工作台前端浅底深字、红涨绿跌，所有页面底部固定显示免责声明。
+常用接口：`/api/overview`、`/api/research`、`/api/quant`、`/api/trading/capabilities`、`/api/trading/run`、`/api/quote`、`/api/portfolios`、`/api/health`、`/api/feedback`。行情当前只覆盖 6 位 A 股代码；接口无数据或网络失败时返回数据缺口，不返回缓存价或占位价。工作台前端浅底深字、红涨绿跌，所有页面底部固定显示免责声明。
 
 ## 项目结构
 
@@ -107,14 +129,15 @@ src/openalpha/
   models.py          # Evidence / Finding / Report 与免责声明
   asof.py            # 时点结构化解析（日期/月/季度/半年/年/区间）
   quant.py           # 量化计算核心：收益/风险/技术指标，严格输入校验
+  trading.py         # 资深交易员规则：计划/仓位/止损/体检/压力/监控/复盘
   calendar.py        # 交易日历协议与周末校验实现
   fiscal.py          # 可配置财年与对齐检查
   portfolio.py       # 本地组合台账与按需估值（不落盘外部价格）
   health.py          # provider / 工具健康度内存台账
   analysis/          # 综合器、冲突检测、发布前审计、Markdown/JSON 渲染
-  tools/             # 计算器、量化工具、本地笔记检索、行情工具
+  tools/             # 计算器、量化、交易员规则、本地笔记检索、行情工具
   providers/         # 数据源协议、巨潮公告、东方财富行情、来源等级契约
-  skills/            # 五个内置技能：估值、财报、辩论、回测审计、量化分析
+  skills/            # 六个内置技能：估值、财报、辩论、回测审计、量化、交易员
   feedback/          # 结构化反馈台账、issue 导出与同步
   web/               # 本地工作台：标准库 HTTP 服务、JSON API、静态前端
 scripts/             # 来源等级静态契约检查
@@ -131,7 +154,7 @@ docs/                # 架构、插件指南、数据规范
 
 ## 路线图
 
-见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.7（P0 + P1 + 五项内置技能 + 反馈自动同步 + 本地一体化工作台）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、五个内置技能（含量化分析）、反馈 issue 自动同步、A 股行情 provider、本地组合与数据源健康看板均已可用；社区评测数据集与更丰富市场的数据源仍在共建。技能默认不启用，用 `--skills all` 或注册接口开启。
+见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.8（P0 + P1 + 六项内置技能 + 反馈自动同步 + 本地一体化工作台 + 资深交易员规则）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、六个内置技能（含量化与交易员规则）、反馈 issue 自动同步、A 股行情 provider、本地组合、数据源健康看板均可用；社区评测数据集与更丰富市场的数据源仍在共建。技能默认不启用，用 `--skills all` 或注册接口开启。
 
 ## 许可
 

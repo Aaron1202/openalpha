@@ -10,6 +10,7 @@ Registry ──► Tool: local_notes    （社区笔记，标注为二次来源�
         ──► Tool: calculator      （只用调用方给的数字，标注未核实）
         ──► Tool: market_data     （Provider；无数据则抛 DataUnavailable）
         ──► Skill: 社区分析技能    （对已有证据加工，可插拔）
+        ──► Skill: trader_playbook （交易员规则：计划/仓位/止损/体检/压力/监控/复盘）
         │
         ▼
 Evidence[] ──► Synthesizer ──► Finding[] + gaps[]
@@ -42,6 +43,7 @@ Report ──► audit() ──► render_markdown() / render_json() ──► �
 | 工具 | `openalpha.tools.base.Tool` | `registry.register_tool()` |
 | 数据源 | `openalpha.providers.base.MarketDataProvider` | 传入 `MarketDataTool(provider)` |
 | 技能 | `openalpha.skills.base.Skill` | `registry.register_skill()` 或 entry point `openalpha.skills` |
+| 交易规则 | `openalpha.trading.run()` / `TradingTool` | `numbers.trader` 段，或 Web `/api/trading/run` |
 | 综合器 | `Synthesizer` 可调用对象 | `ResearchAgent(registry, synthesizer=...)` |
 | 反馈导出 | `FeedbackStore` / `render_issue()` | CLI、自定义 CI 或 Web 工作台 |
 | 行情数据源 | `openalpha.providers.base.MarketDataProvider` | 传入 `MarketDataTool` 或工作台 quote provider |

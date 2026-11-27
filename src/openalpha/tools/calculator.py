@@ -8,7 +8,7 @@ from typing import Any
 from ..models import Evidence
 
 # 这些字段是内置技能的输入段，不是估值指标，计算器不应尝试计算
-NON_METRIC_SECTIONS = frozenset({"dcf", "financials", "backtest", "debate", "quant"})
+NON_METRIC_SECTIONS = frozenset({"dcf", "financials", "backtest", "debate", "quant", "trader"})
 
 METRIC_LABEL = {
     "pe": "市盈率 PE",

@@ -124,7 +124,7 @@ python3 -m openalpha.cli research "年报梳理" --provider cninfo --ticker 6005
 
 `report_type` 支持 `annual` / `semiannual` / `quarterly`；非 A 股代码或接口无数据时统一报数据缺口，不会补占位数字。
 
-## 四个内置技能
+## 六个内置技能
 
 技能默认不注册，避免改变既有报告的结论结构。按需启用：
 
@@ -145,6 +145,8 @@ CLI 用 `--skills all` / `--skills valuation,debate` / `--skills none`（默认�
 | `financial_statement` | `numbers["financials"]` 与 `as_of` | 同比/环比数值证据、财年边界与标签口径核对 |
 | `debate` | 已有证据，或 `numbers["debate"]` 自定义论点 | 看多/看空论点，逐条引用 Evidence ID |
 | `backtest_overfit` | `numbers["backtest"]` | 样本外衰减、多重检验、样本长度与参数敏感性提示 |
+| `quantitative` | `numbers["quant"]` | 收益/风险/风险调整/技术指标，只用调用方序列 |
+| `trader_playbook` | `numbers["trader"]` | 交易计划、仓位、止损、持仓体检、压力测试、监控规则与复盘；输出交易场景专属风险提示 |
 
 自定义辩论论点格式：
 

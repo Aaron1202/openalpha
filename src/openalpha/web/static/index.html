@@ -23,6 +23,7 @@
     <button class="tab active" data-tab="overview" role="tab">总览</button>
     <button class="tab" data-tab="research" role="tab">研究报告</button>
     <button class="tab" data-tab="quant" role="tab">量化分析</button>
+    <button class="tab" data-tab="trading" role="tab">交易员工作台</button>
     <button class="tab" data-tab="market" role="tab">行情与组合</button>
     <button class="tab" data-tab="health" role="tab">数据源健康</button>
     <button class="tab" data-tab="feedback" role="tab">反馈闭环</button>
@@ -89,6 +90,21 @@
         </form>
       </div>
       <div id="quant-result" class="result"></div>
+    </section>
+
+    <!-- 交易员工作台 -->
+    <section class="panel" id="tab-trading">
+      <div class="card">
+        <h2>资深交易员规则引擎</h2>
+        <p class="hint">这里不预测行情，只把你显式给出的条件转成可执行的计划、仓位、纪律与检查清单。所有价位与阈值来自输入或方法论默认值，缺输入即输出缺口。</p>
+        <form id="trading-form" class="form-grid">
+          <label>能力<select id="trading-capability"></select></label>
+          <label>数据时点（as_of）<input id="trading-as-of" value="2026-11-27"></label>
+          <label class="wide">配置（JSON）<textarea id="trading-config" rows="10">{}</textarea></label>
+          <div class="wide actions"><button type="submit" class="primary">运行规则检查</button><span class="hint" id="trading-desc"></span></div>
+        </form>
+      </div>
+      <div id="trading-result" class="result"></div>
     </section>
 
     <!-- 行情与组合 -->

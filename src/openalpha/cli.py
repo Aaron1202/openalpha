@@ -59,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
     research.add_argument(
         "--skills",
         default="none",
-        help="内置技能（默认 none）：all / none / 逗号分隔的技能名（valuation,financial_statement,debate,backtest_overfit,quantitative）",
+        help="内置技能（默认 none）：all / none / 逗号分隔的技能名（valuation,financial_statement,debate,backtest_overfit,quantitative,trader_playbook）",
     )
 
     add = sub.add_parser("feedback-add", help="记录一条社区反馈")
