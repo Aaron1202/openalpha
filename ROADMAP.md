@@ -67,6 +67,7 @@
 - [x] GitHub Action 把反馈 issue 同步进 `data/feedback.jsonl`，状态标签驱动台账状态（`status:triaged` / `accepted` / `rejected` / `fixed`）
 - [ ] 数据集：社区标注的「错误结论 → 正确证据」对，用于回归与评测
 - [x] 多角色辩论技能（看多/看空）与回测过拟合审计（四项内置技能已全部落地）
+- [x] 量化分析技能 `quantitative`：收益/风险/风险调整/技术指标，基于调用方序列输入，不内置行情
 
 ### P2 反馈 issue 自动同步交付记录（2026-11-27）
 
@@ -75,6 +76,13 @@
 - CLI 新增 `feedback-sync --issue-json <file> --event <name> --store <path>`；工作流 `feedback-sync.yml` 在 issues 事件触发后将台账变更提交回仓库，使用最小 `contents: write` 权限与并发串行控制。
 - 台账路径采用可提交的 `data/feedback.jsonl`（`OPENALPHA_FEEDBACK_FILE` 可覆盖），避开被忽略的 `.openalpha/`。
 - 测试由 86 项增至 98 项；解析、幂等、状态标签、正文更新与 CLI 端到端均通过。
+
+### 量化分析交付记录（2026-11-27）
+
+- 新增 `quant.py` 计算核心：累计/年化收益、年化波动率、最大回撤、历史模拟 VaR/CVaR、夏普/索提诺/卡玛比率，以及 SMA/EMA/RSI（Wilder）/MACD/布林带；只用标准库，严格校验序列、周期、置信度与参数。
+- 新增 `tools/quant.py` 与 `skills/quant.py`：结果封装成 `unverified` 证据，写来源和时点，进入既有审计/分歧/JSON 链；单指标失败写入缺口，不生成占位值。
+- 支持 `prices` 或 `returns` 二选一；仅 `returns` 时明确跳过依赖价格区间的回撤/卡玛/技术指标。calculator 忽略 `quant` 输入段，技能默认不启用。
+- 测试由 98 项增至 118 项；CLI 冒烟、JSON 证据链、非法输入零结论与免责声明均验证。注意：这些指标基于调用方输入，未经外部核实，接入真实行情 provider 前仅适合口径校验与方法演示。
 
 ### 内置技能交付记录（2026-11-27）
 

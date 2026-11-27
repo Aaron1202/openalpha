@@ -8,6 +8,7 @@ from .backtest import BacktestOverfitSkill
 from .base import Skill
 from .debate import DebateSkill
 from .financials import FinancialStatementSkill
+from .quant import QuantitativeSkill
 from .valuation import ValuationSkill
 
 if TYPE_CHECKING:
@@ -18,6 +19,7 @@ BUILTIN_SKILLS = (
     FinancialStatementSkill,
     DebateSkill,
     BacktestOverfitSkill,
+    QuantitativeSkill,
 )
 
 
@@ -41,6 +43,7 @@ __all__ = [
     "BacktestOverfitSkill",
     "DebateSkill",
     "FinancialStatementSkill",
+    "QuantitativeSkill",
     "Skill",
     "ValuationSkill",
     "builtin_skills",

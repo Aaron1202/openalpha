@@ -210,6 +210,33 @@ report = ResearchAgent(create_default_registry()).run(
 
 交易日校验只针对价格/计算类的具体日期；公告披露日与报告期边界不校验交易状态。若你的数据源自带权威时点，请在 provider 中把 `as_of` 写成结构化的 `YYYY-MM-DD` 或 `YYYYQn`，不要把"最新""当前"这类相对表述直接写入证据。
 
+## 量化分析
+
+内置 `quantitative` 技能用 `QuantTool` 调用 `openalpha.quant`，社区可扩展指标或替换计算实现：
+
+```python
+from openalpha.quant import QuantResult, analyze
+
+# 直接在代码里调用核心：只用调用方提供的序列
+outcome = analyze({
+    "prices": [100, 110, 99, 108.9, 120],
+    "indicators": ["cumulative_return", "max_drawdown", "sma"],
+    "params": {"sma": {"period": 3}},
+})
+for result in outcome.results:
+    print(result.metric, result.value, result.unit)
+for error in outcome.errors:
+    print("跳过", error)
+```
+
+新增指标的约定：
+
+1. 计算函数只接收显式数值，缺输入或非法输入抛 `ValueError`，禁止回退成 0 或编造值；
+2. 返回 `QuantResult`（`metric` 名带参数后缀，如 `sma__20`，避免不同周期的同名指标被分歧检测误判）；
+3. 百分比类指标把 `value` 存为百分数数值并设 `unit="%"`（如 5.2 表示 5.2%），其余设 `unit=""`；
+4. 在 `quant.analyze()` 中用 `run(name, operation)` 注册，单个指标失败会写入 `errors`，不影响其他指标；
+5. 接入工具/技能时由上层封装 `Evidence`，来源与 `unverified` 等级不可省略，时点来自上下文。
+
 ## 测试要求
 
 每个插件至少覆盖：

@@ -25,7 +25,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     research = sub.add_parser("research", help="生成一份带来源和缺口的投研报告")
     research.add_argument("question", help="研究问题")
-    research.add_argument("--numbers", help="JSON 字典，如 '{\"pe\":{\"price\":10,\"eps\":0.5}}'")
+    research.add_argument(
+        "--numbers",
+        help="JSON 字典，如 '{\"pe\":{\"price\":10,\"eps\":0.5}}'；量化用 quant 段并配合 --skills quantitative",
+    )
     research.add_argument(
         "--as-of",
         help="数据时点：YYYY-MM-DD / YYYY-MM / YYYYQn / YYYYHn / YYYY 或 A~B 区间",
@@ -56,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
     research.add_argument(
         "--skills",
         default="none",
-        help="内置技能（默认 none）：all / none / 逗号分隔的技能名（valuation,financial_statement,debate,backtest_overfit）",
+        help="内置技能（默认 none）：all / none / 逗号分隔的技能名（valuation,financial_statement,debate,backtest_overfit,quantitative）",
     )
 
     add = sub.add_parser("feedback-add", help="记录一条社区反馈")

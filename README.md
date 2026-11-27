@@ -50,6 +50,11 @@ python3 -m openalpha.cli research "技能分析" --skills all \
   --numbers '{"dcf":{"cashflows":[100,120],"discount_rate":0.1},"financials":{"revenue":{"current":120,"previous":100}},"backtest":{"in_sample":{"sharpe":2},"out_of_sample":{"sharpe":0.8}}}' \
   --as-of 2026Q2 --json
 
+# 量化分析：只使用调用方提供的价格或收益序列，不访问外部行情
+python3 -m openalpha.cli research "量化分析" --skills quantitative \
+  --numbers '{"quant":{"prices":[100,110,99,108.9,120,132],"indicators":["cumulative_return","volatility","max_drawdown","sharpe","sma"],"params":{"sma":{"period":5}}}}' \
+  --as-of 2026-11-27 --json
+
 # 记录一条社区反馈，并导出为 GitHub issue 正文
 python3 -m openalpha.cli feedback-add --kind correction \
   --content "PE 时点应标注为 2026Q2" --target "投研报告：按给定输入计算 PE"
@@ -65,6 +70,17 @@ GitHub 侧提交带 `feedback` 标签的 issue 后，`feedback-sync` 工作流�
 
 Provider 必须声明 `quality` 契约（仅 `primary` / `secondary`），提交时由 `python3 scripts/check_quality_contract.py` 静态检查，CI 与 PR 模板均强制。
 
+### 量化分析
+
+`quantitative` 技能（默认不启用）用调用方显式提供的 `prices` 或 `returns` 序列计算指标，结果和计算器一样是不可核实来源的证据：
+
+- **收益**：累计收益率、年化收益率（可配 `periods_per_year`，默认 252）
+- **风险**：年化波动率、最大回撤、历史模拟 VaR / CVaR（可配 `confidence`，默认 0.95）
+- **风险调整**：夏普、索提诺（可配 `risk_free_rate`）、卡玛比率
+- **技术指标**：SMA、EMA、RSI（Wilder 平滑）、MACD（快线/信号线/柱）、布林带（上/中/下轨）
+
+用 `indicators` 选择需要的指标，`params` 传各指标参数；不传则计算全部可算指标。序列为空、含非数/非正数、周期超过序列长度时会写入数据缺口，**不会生成任何占位数字**；只有 `returns` 而没有 `prices` 时，依赖价格区间的最大回撤、卡玛与技术指标会被明确跳过。这些数据未经外部核实，不能等同于真实行情——接入真实行情 provider 前，它们只适合做方法论演示与口径校验。
+
 ## 项目结构
 
 ```text
@@ -73,12 +89,13 @@ src/openalpha/
   registry.py        # 工具/技能注册中心，支持 entry point 插件
   models.py          # Evidence / Finding / Report 与免责声明
   asof.py            # 时点结构化解析（日期/月/季度/半年/年/区间）
+  quant.py           # 量化计算核心：收益/风险/技术指标，严格输入校验
   calendar.py        # 交易日历协议与周末校验实现
   fiscal.py          # 可配置财年与对齐检查
   analysis/          # 综合器、冲突检测、发布前审计、Markdown/JSON 渲染
-  tools/             # 计算器、本地笔记检索、行情工具
+  tools/             # 计算器、量化工具、本地笔记检索、行情工具
   providers/         # 数据源协议、来源等级契约（具体实现由社区贡献）
-  skills/            # 四个内置技能：估值、财报解读、辩论、回测审计
+  skills/            # 五个内置技能：估值、财报、辩论、回测审计、量化分析
   feedback/          # 结构化反馈台账与 issue 导出
 scripts/             # 来源等级静态契约检查
 data/feedback.jsonl  # 由 issue 自动同步的反馈台账（可提交）
@@ -94,7 +111,7 @@ docs/                # 架构、插件指南、数据规范
 
 ## 路线图
 
-见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.5（P0 + P1 + 四项内置技能 + 反馈自动同步）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、四个内置技能与反馈 issue 自动同步均已可用；行情 provider、评测数据集与数据源健康度看板等待社区共建。技能默认不启用，用 `--skills all` 或注册接口开启。
+见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.6（P0 + P1 + 五项内置技能 + 反馈自动同步）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、五个内置技能（含量化分析）与反馈 issue 自动同步均已可用；行情 provider、评测数据集与数据源健康度看板等待社区共建。技能默认不启用，用 `--skills all` 或注册接口开启。
 
 ## 许可
 

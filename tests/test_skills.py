@@ -241,7 +241,13 @@ class BuiltinSkillIntegrationTests(unittest.TestCase):
         register_builtin_skills(registry)
         self.assertEqual(
             set(registry.skills),
-            {"valuation", "financial_statement", "debate", "backtest_overfit"},
+            {
+                "valuation",
+                "financial_statement",
+                "debate",
+                "backtest_overfit",
+                "quantitative",
+            },
         )
 
     def test_registered_skill_runs_in_agent(self):
