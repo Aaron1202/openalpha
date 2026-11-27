@@ -53,14 +53,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             failures = registry.load_entry_point_skills()
             for failure in failures:
                 print(f"技能加载失败：{failure}")
-        numbers = json.loads(args.numbers) if args.numbers else None
-        report = ResearchAgent(registry).run(
-            args.question,
-            numbers=numbers,
-            as_of=args.as_of,
-            ticker=args.ticker,
-            note_keywords=args.note_keywords,
-        )
+        try:
+            numbers = json.loads(args.numbers) if args.numbers else None
+            report = ResearchAgent(registry).run(
+                args.question,
+                numbers=numbers,
+                as_of=args.as_of,
+                ticker=args.ticker,
+                note_keywords=args.note_keywords,
+            )
+        except (json.JSONDecodeError, ValueError) as exc:
+            print(f"输入错误：{exc}")
+            return 2
         print(render_markdown(report))
         return 0
 

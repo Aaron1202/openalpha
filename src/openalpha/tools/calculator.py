@@ -18,6 +18,18 @@ METRIC_LABEL = {
 }
 
 
+def _required(v: dict[str, float], key: str, metric: str, *, nonzero: bool = False) -> float:
+    """取必需输入；缺失或非有限值一律报错，绝不回退成 0。"""
+    if key not in v:
+        raise ValueError(f"{metric} 缺少必需输入: {key}")
+    value = v[key]
+    if not math.isfinite(value):
+        raise ValueError(f"{metric} 的 {key} 必须是有限数")
+    if nonzero and value == 0:
+        raise ValueError(f"{metric} 的 {key} 不能为零")
+    return value
+
+
 def _compute(metric: str, values: dict[str, float]) -> tuple[float, str]:
     """返回 (数值, 单位)，输入不合法时抛 ValueError。"""
     try:
@@ -26,36 +38,38 @@ def _compute(metric: str, values: dict[str, float]) -> tuple[float, str]:
         raise ValueError(f"{metric} 的输入必须为数字: {values}") from exc
 
     if metric in {"pe", "pb"}:
-        denominator = v.get("eps") if metric == "pe" else v.get("bvps")
-        if denominator is None or denominator == 0:
-            raise ValueError(f"{metric} 需要非零的 eps/bvps 输入")
-        return v["price"] / denominator, "×"
+        denominator_key = "eps" if metric == "pe" else "bvps"
+        price = _required(v, "price", metric)
+        denominator = _required(v, denominator_key, metric, nonzero=True)
+        return price / denominator, "×"
     if metric == "peg":
-        growth = v.get("growth_pct")
-        if growth is None or growth == 0:
-            raise ValueError("peg 需要非零的 growth_pct 输入（百分数数值，如 20 表示 20%）")
-        pe = v.get("pe", v.get("price", 0) / v.get("eps", 1))
+        growth = _required(v, "growth_pct", metric, nonzero=True)
+        if "pe" in v:
+            pe = _required(v, "pe", metric)
+        else:
+            price = _required(v, "price", metric)
+            eps = _required(v, "eps", metric, nonzero=True)
+            pe = price / eps
         return pe / growth, ""
     if metric == "cagr":
-        start, years = v.get("start"), v.get("years")
-        if start is None or start <= 0 or years is None or years <= 0:
-            raise ValueError("cagr 需要正的 start 和 years 输入")
-        return (v["end"] / start) ** (1 / years) - 1, "%"
+        start = _required(v, "start", metric)
+        end = _required(v, "end", metric)
+        years = _required(v, "years", metric)
+        if start <= 0 or end <= 0 or years <= 0:
+            raise ValueError("cagr 的 start / end / years 必须为正数")
+        return (end / start) ** (1 / years) - 1, "%"
     if metric == "margin":
-        revenue = v.get("revenue")
-        if revenue is None or revenue == 0:
-            raise ValueError("margin 需要非零的 revenue 输入")
-        return v["profit"] / revenue, "%"
+        profit = _required(v, "profit", metric)
+        revenue = _required(v, "revenue", metric, nonzero=True)
+        return profit / revenue, "%"
     if metric == "growth":
-        previous = v.get("previous")
-        if previous is None or previous == 0:
-            raise ValueError("growth 需要非零的 previous 输入")
-        return v["current"] / previous - 1, "%"
+        current = _required(v, "current", metric)
+        previous = _required(v, "previous", metric, nonzero=True)
+        return current / previous - 1, "%"
     if metric == "roe":
-        equity = v.get("equity")
-        if equity is None or equity == 0:
-            raise ValueError("roe 需要非零的 equity 输入")
-        return v["net_profit"] / equity, "%"
+        net_profit = _required(v, "net_profit", metric)
+        equity = _required(v, "equity", metric, nonzero=True)
+        return net_profit / equity, "%"
     raise ValueError(f"不支持的指标: {metric}；支持: {', '.join(METRIC_LABEL)}")
 
 
