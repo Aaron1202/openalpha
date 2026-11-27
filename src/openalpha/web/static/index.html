@@ -433,7 +433,7 @@
           <div class="card">
             <h2>只读 SQL 查询</h2>
             <form id="db-query-form" class="form-grid">
-              <label class="wide">SQL（仅 SELECT / WITH / EXPLAIN / VALUES）<textarea wrap="off" id="db-sql" rows="4">SELECT symbol, metric, observations, last_recorded_at FROM v_quote_coverage ORDER BY last_recorded_at DESC</textarea></label>
+              <label class="wide">SQL（仅 SELECT / WITH / EXPLAIN / VALUES）<textarea wrap="off" id="db-sql" rows="4">SELECT symbol, bars, first_date, last_date FROM v_kline_coverage ORDER BY bars DESC LIMIT 20</textarea></label>
               <label>返回上限<input id="db-query-limit" type="number" min="1" max="500" value="50"></label>
               <label>绑定参数（可选 JSON 数组，用于 ? 占位符）<input id="db-query-params" placeholder='["600519"]'></label>
               <div class="wide actions"><button type="submit" class="primary">执行只读查询</button></div>
