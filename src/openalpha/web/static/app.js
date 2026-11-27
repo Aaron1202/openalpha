@@ -116,7 +116,8 @@ var ICONS = {
   monitor: '<path d="M18 8.5a6 6 0 0 0-12 0c0 6.5-3 7.5-3 9.5h18c0-2-3-3-3-9.5"/><path d="M10 21h4"/>',
   broker: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h9m-3.5-3.5L16 12l-3.5 3.5"/>',
   market: '<path d="M3 17l5-5 4 3 6-8"/><path d="M3 21h18"/>',
-  screener: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>'
+  screener: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
+  database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/>'
 };
 
 var PAGES = {
@@ -129,7 +130,8 @@ var PAGES = {
   monitor: ['交易与执行 / 监控告警', '监控告警', '14 类预警规则、冷却去重与 JSONL 告警台账，可单次扫描或 CLI 常驻。'],
   broker: ['交易与执行 / 券商下单', '券商下单', '预演 → 显式确认 → 适配器三段风控；默认纸面撮合，不发送真实资金委托。'],
   health: ['系统与协作 / 数据源健康', '数据源健康', '记录本进程最近一次真实调用的状态、耗时与失败原因，重启后重置。'],
-  feedback: ['系统与协作 / 反馈闭环', '反馈闭环', '结构化反馈台账、issue 正文导出与状态标签同步，供社区共建。']
+  feedback: ['系统与协作 / 反馈闭环', '反馈闭环', '结构化反馈台账、issue 正文导出与状态标签同步，供社区共建。'],
+  database: ['系统与协作 / 本地数据库', '本地数据库', '标准库 SQLite 统一归档本机数据，支持只读 SQL 查询、幂等导入与全库导出。']
 };
 
 function activateTab(name, writeHash) {
@@ -163,7 +165,8 @@ var QUICK_LINKS = [
   { tab: 'broker', title: '券商下单', desc: '风控预演与纸面撮合', icon: 'broker' },
   { tab: 'market', title: '行情与组合', desc: '实时取价与本地持仓', icon: 'market' },
   { tab: 'health', title: '数据源健康', desc: '调用状态与失败原因', icon: 'health' },
-  { tab: 'feedback', title: '反馈闭环', desc: '台账与 issue 同步', icon: 'feedback' }
+  { tab: 'feedback', title: '反馈闭环', desc: '台账与 issue 同步', icon: 'feedback' },
+  { tab: 'database', title: '本地数据库', desc: 'SQLite 归档与只读 SQL', icon: 'database' }
 ];
 
 async function api(path, options) {
@@ -656,6 +659,129 @@ function renderFeedback(items) {
   });
 }
 
+function renderDbStatus(data) {
+  if (!data.enabled) {
+    setHTML('db-status', '<div class="notice">本地数据库未启用。' + esc(data.hint || '') + '</div>');
+    return;
+  }
+  var stats = data.tables || {};
+  var labels = data.table_labels || {};
+  var html = '<div class="grid cards">' +
+    '<div class="metric-card"><div class="metric-label">数据库文件</div>' +
+    '<div class="metric-value db-path">' + esc(data.path) + '</div>' +
+    '<div class="metric-detail">' + fmt((data.size_bytes || 0) / 1024, 1) + ' KB · SQLite ' + esc(data.sqlite_version) + '</div></div>' +
+    '<div class="metric-card"><div class="metric-label">结构版本</div><div class="metric-value">' + esc(data.db_schema_version) +
+    '</div><div class="metric-detail">' + esc(data.table_count) + ' 张表 · ' + esc(data.view_count) + ' 个视图</div></div>' +
+    '<div class="metric-card"><div class="metric-label">总行数</div><div class="metric-value">' + esc(data.total_rows) +
+    '</div><div class="metric-detail">本机已产生的数据</div></div>' +
+    '<div class="metric-card"><div class="metric-label">完整性</div><div class="metric-value ' +
+    ((data.integrity || {}).ok ? 'up' : 'down') + '">' + ((data.integrity || {}).ok ? 'ok' : '异常') +
+    '</div><div class="metric-detail">PRAGMA integrity_check</div></div></div>';
+  html += '<table><thead><tr><th>表</th><th>用途</th><th>行数</th></tr></thead><tbody>';
+  Object.keys(stats).forEach(function (name) {
+    html += '<tr><td>' + esc(name) + '</td><td>' + esc(labels[name] || '—') + '</td><td>' + esc(stats[name]) + '</td></tr>';
+  });
+  html += '</tbody></table><p class="disclaimer-text">' + esc(data.disclaimer || '') + '</p>';
+  setHTML('db-status', html);
+}
+
+function renderDbTables(data) {
+  if (!data.enabled) { setHTML('db-tables', '<div class="notice">数据库未启用。</div>'); return; }
+  var html = '<table><thead><tr><th>名称</th><th>类型</th><th>用途</th><th>列</th></tr></thead><tbody>';
+  (data.items || []).forEach(function (item) {
+    var cols = (item.columns || []).map(function (col) { return col.name; }).join(', ');
+    html += '<tr><td>' + esc(item.name) + '</td><td><span class="tag ' + (item.kind === 'view' ? 'warn' : '') + '">' +
+      esc(item.kind) + '</span></td><td>' + esc(item.label) + '</td><td>' + esc(cols || '见视图定义') + '</td></tr>';
+  });
+  html += '</tbody></table>';
+  setHTML('db-tables', html);
+}
+
+function renderDbEvents(data) {
+  var items = data.items || [];
+  var html = '<table><thead><tr><th>时间</th><th>事件</th><th>来源</th></tr></thead><tbody>';
+  if (!items.length) html += '<tr><td colspan="3">暂无事件</td></tr>';
+  items.forEach(function (item) {
+    html += '<tr><td>' + esc(item.created_at) + '</td><td>' + esc(item.event_type) + '</td><td>' + esc(item.source) + '</td></tr>';
+  });
+  html += '</tbody></table><p class="disclaimer-text">' + esc(data.disclaimer || '') + '</p>';
+  setHTML('db-events', html);
+}
+
+function renderDbQuery(data) {
+  var cols = data.columns || [];
+  var html = '<div class="notice">返回 ' + esc(data.row_count) + ' 行' +
+    (data.truncated ? '（已截断，上限 ' + esc(data.max_rows) + ' 行）' : '') + ' · 只读查询</div>';
+  html += '<table><thead><tr>' + cols.map(function (col) { return '<th>' + esc(col) + '</th>'; }).join('') + '</tr></thead><tbody>';
+  if (!cols.length) html += '<tr><td>无结果列</td></tr>';
+  (data.rows || []).forEach(function (row) {
+    html += '<tr>' + cols.map(function (col) {
+      var value = row[col];
+      return '<td>' + esc(value == null ? '—' : (typeof value === 'object' ? JSON.stringify(value) : value)) + '</td>';
+    }).join('') + '</tr>';
+  });
+  html += '</tbody></table><p class="disclaimer-text">' + esc(data.disclaimer || '') + '</p>';
+  setHTML('db-query-result', html);
+}
+
+async function loadDbStatus() {
+  try { renderDbStatus(await api('/api/db/status')); }
+  catch (err) { showError('db-status', err); }
+}
+
+async function loadDbTables() {
+  try { renderDbTables(await api('/api/db/tables')); }
+  catch (err) { showError('db-tables', err); }
+}
+
+async function loadDbEvents() {
+  try { renderDbEvents(await api('/api/db/events?limit=30')); }
+  catch (err) { showError('db-events', err); }
+}
+
+async function runDbQuery() {
+  try {
+    var raw = $('db-query-params').value.trim();
+    var payload = { sql: $('db-sql').value, limit: Number($('db-query-limit').value || 50) };
+    if (raw) payload.params = JSON.parse(raw);
+    setHTML('db-query-result', loadingHTML('正在执行只读查询…'));
+    renderDbQuery(await api('/api/db/query', { method: 'POST', body: JSON.stringify(payload) }));
+  } catch (err) { showError('db-query-result', err); }
+}
+
+async function dbAction(path, label) {
+  try {
+    setHTML('db-action-result', loadingHTML(label + '…'));
+    var data = await api(path, { method: 'POST', body: JSON.stringify({}) });
+    var html = '<div class="card"><h2>' + esc(label) + '结果</h2>';
+    if (data.imported) {
+      html += '<table><thead><tr><th>数据源</th><th>读取</th><th>新增</th></tr></thead><tbody>';
+      Object.keys(data.imported).forEach(function (key) {
+        html += '<tr><td>' + esc(key) + '</td><td>' + esc(data.imported[key].rows) +
+          '</td><td>' + esc(data.imported[key].inserted) + '</td></tr>';
+      });
+      html += '</tbody></table>' + listBlock('数据缺口', data.gaps) +
+        '<p class="hint">源台账未被修改；内容哈希主键保证重复导入幂等。</p>';
+    } else if (data.path) {
+      html += '<div class="notice">已导出 ' + esc(data.path) + '（' + esc(data.bytes) + ' 字节）</div>';
+    } else if (data.ok !== undefined) {
+      html += '<div class="notice">完整性：' + esc(data.detail) + '</div>';
+    } else if (data.vacuumed !== undefined) {
+      html += '<div class="notice">' + (data.vacuumed ? 'VACUUM 完成' : esc(data.detail)) +
+        ' · ' + esc(data.size_bytes) + ' 字节</div>';
+    } else if (data.recorded !== undefined) {
+      html += '<div class="notice">已归档 ' + esc(data.recorded) + ' 条健康快照</div>';
+    } else {
+      html += '<pre class="body">' + esc(JSON.stringify(data, null, 2)) + '</pre>';
+    }
+    html += '<p class="disclaimer-text">' + esc(data.disclaimer || '') + '</p></div>';
+    setHTML('db-action-result', html);
+    toast(label + '完成');
+    await loadDbStatus();
+    await loadDbEvents();
+  } catch (err) { showError('db-action-result', err); }
+}
+
 async function loadOverview() {
   try {
     var data = await api('/api/overview');
@@ -1008,6 +1134,21 @@ function bindEvents() {
       await loadFeedback();
     } catch (err) { showError('sync-result', err); }
   });
+
+  $('db-refresh').addEventListener('click', async function () {
+    await loadDbStatus();
+    await loadDbEvents();
+  });
+  $('db-import').addEventListener('click', function () { dbAction('/api/db/import', '导入既有本地台账'); });
+  $('db-snapshot').addEventListener('click', function () { dbAction('/api/db/snapshot-health', '归档健康快照'); });
+  $('db-export').addEventListener('click', function () { dbAction('/api/db/export', '导出全库 JSON'); });
+  $('db-check').addEventListener('click', function () { dbAction('/api/db/check', '完整性检查'); });
+  $('db-vacuum').addEventListener('click', function () { dbAction('/api/db/vacuum', '整理空间'); });
+  $('db-events-refresh').addEventListener('click', loadDbEvents);
+  $('db-query-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    await runDbQuery();
+  });
 }
 
 document.addEventListener('DOMContentLoaded', function () {
@@ -1024,4 +1165,7 @@ document.addEventListener('DOMContentLoaded', function () {
   loadHealth();
   loadPortfolios();
   loadFeedback();
+  loadDbStatus();
+  loadDbTables();
+  loadDbEvents();
 });

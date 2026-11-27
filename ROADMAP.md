@@ -140,4 +140,13 @@
 - Web 工作台新增「三周期选股」页签与 `/api/screener/horizons`、`/api/screener/run`；前端展示周期口径、因子权重、排序表、可折叠的逐因子证据明细、数据源与缺口；总览能力数、技能下拉与快速入口同步更新为 7 个技能 / 10 个页签 / 9 个入口。
 - 测试 191 → 221 项全通过；契约检查、JS 语法检查、真实行情 CLI 与 HTTP 冒烟通过。仍未做：真实基本面数据 provider（当前只接受调用方带出处输入）、社区评测数据集、更多市场行情源。
 
+### 本地数据库交付记录（2026-11-28，v0.13）
+
+- 新增 `database.py`：标准库 `sqlite3` 单一文件数据库，默认 `<root>/.openalpha/openalpha.db`（已 gitignore），`OPENALPHA_DB_FILE` / `--db` / `WebApp(db_path=...)` 可覆盖，`:memory:` 用于测试。15 张表 + 3 个只读视图，覆盖研究报告、证据链、行情快照、日 K、选股、告警、订单审计、反馈、组合、配置、健康快照与统一事件流。
+- 设计决定：**既有 JSON/JSONL 台账仍是各引擎的直接写入目标**，SQLite 只做统一镜像、归档与查询，不改动既有写入语义；`import_legacy()` 只读源文件、不删除不修改，内容哈希主键保证重复导入幂等；缺文件、坏行、缺出处一律写 `gaps`，不补造占位数据。每张行情表保留 `source` / `as_of` / `quality`，行内 `payload_json` 保留原始结构。
+- 只读 SQL 闸门：语句白名单 + `PRAGMA query_only` + SQLite authorizer 三层防护，拒绝写入、DDL、`ATTACH`、多语句与 `load_extension`，并限制返回行数；查询错误统一收敛为输入错误，不泄露内部细节。
+- CLI `db` 子命令组：`init` / `status` / `tables` / `query` / `import` / `export` / `check` / `vacuum` / `events`；Web 新增 `/api/db/*` 接口与「本地数据库」页签（状态、表结构、维护操作、只读 SQL、事件流）。工作台默认启用数据库（`--no-db` 可关闭），研究 / 行情 / 选股（含日 K）/ 告警 / 下单 / 反馈 / 组合 / 健康快照自动镜像入库。
+- 真实台账迁移演练：既有 `alerts.jsonl` 5 条、`broker_audit.jsonl` 66 条、`paper_orders.jsonl` 1 条、`monitor_rules.json` 1 份导入后共 150 行，完整性检查 `ok`；源文件字节未变化，重复导入新增 0 条。
+- 测试 221 → 252 项全通过；契约检查、JS 语法检查、CLI / HTTP 冒烟与无头浏览器页面自测通过。仍未做：真实券商适配器实现（需持牌 API 与合规授权）、真实基本面数据 provider、社区评测数据集、暗色主题与可拖拽布局。
+
 > 想认领其中一项？直接在对应 issue 评论"认领"，或开一个 PR 草案。

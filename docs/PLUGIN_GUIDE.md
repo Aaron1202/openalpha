@@ -240,6 +240,28 @@ for error in outcome.errors:
 4. 在 `quant.analyze()` 中用 `run(name, operation)` 注册，单个指标失败会写入 `errors`，不影响其他指标；
 5. 接入工具/技能时由上层封装 `Evidence`，来源与 `unverified` 等级不可省略，时点来自上下文。
 
+## 本地数据库（基础设施，非插件）
+
+`openalpha.database.LocalDatabase` 是标准库 `sqlite3` 的单一文件归档层，供工作台与 CLI 把已有结果镜像入库。它**不是**数据源插件，不允许通过它凭空生成数字：
+
+```python
+from openalpha.database import LocalDatabase
+
+db = LocalDatabase()             # 默认 .openalpha/openalpha.db
+db.save_report(report)           # 报告 + 逐条证据，保留 source / as_of / quality
+db.save_quote("600519", evidence, source="东方财富公开行情")
+db.save_kline("600519", bars, source="东方财富日K", quality="secondary")
+rows = db.query("SELECT symbol, metric, source, as_of, quality FROM quotes")
+db.close()
+```
+
+约定：
+
+1. 所有落库的行情观测必须自带 `source` / `as_of` / `quality`；第三方行情固定 `secondary`，缺出处写 `gaps`，不要用占位值补齐；
+2. `query()` 只允许 `SELECT` / `WITH` / `EXPLAIN` / `VALUES`，写入与 DDL 由 `PRAGMA query_only` 与 authorizer 双重拒绝；
+3. `import_legacy()` 只读既有 JSON / JSONL，不修改、不删除源文件；新增插件不应直接改写数据库文件，应通过 `save_*` 方法写入；
+4. 新增表时提升 `SCHEMA_VERSION`，并保证 `initialize()` 对旧库幂等（`CREATE TABLE IF NOT EXISTS`）。
+
 ## 测试要求
 
 每个插件至少覆盖：

@@ -17,8 +17,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .. import __version__, broker, monitor, screener, trading
+from .. import __version__, broker, database, monitor, screener, trading
 from ..agent import ResearchAgent, create_default_registry
+from ..database import LocalDatabase
 from ..feedback import Feedback, FeedbackStore, render_issue, sync_issue
 from ..health import HealthTracker
 from ..models import DISCLAIMER
@@ -52,8 +53,16 @@ class WebApp:
         broker_adapter: Any | None = None,
         allow_paper_submit: bool = False,
         use_live_price: bool = False,
+        db: LocalDatabase | None = None,
+        db_path: str | Path | None = None,
     ) -> None:
         self.root = Path(root or Path.cwd()).resolve()
+        if db is not None:
+            self.db = db
+        elif db_path is not None:
+            self.db = LocalDatabase(db_path)
+        else:
+            self.db: LocalDatabase | None = None
         self.health = HealthTracker()
         self.quote_provider = quote_provider or EastmoneyQuoteProvider()
         self.kline_provider = kline_provider or EastmoneyKlineProvider()
@@ -114,6 +123,114 @@ class WebApp:
             )
         return wanted
 
+    # ---------- 本地数据库 ----------
+    def _require_db(self) -> LocalDatabase:
+        if self.db is None:
+            raise ValueError(
+                "本地数据库未启用：启动时去掉 --no-db，或在 WebApp 注入 db / db_path"
+            )
+        return self.db
+
+    def _db_call(self, label: str, method: str, *args: Any, **kwargs: Any) -> Any:
+        """把结构化结果镜像入库；失败只记健康看板，不阻断主流程。"""
+        if self.db is None:
+            return None
+        try:
+            result = getattr(self.db, method)(*args, **kwargs)
+        except Exception as exc:
+            self.health.record(
+                "local_database",
+                ok=False,
+                detail=f"{label}：{type(exc).__name__}: {exc}",
+                kind="tool",
+            )
+            return None
+        self.health.mark_used("local_database", detail=label)
+        return result
+
+    def _db_status(self) -> dict[str, Any]:
+        if self.db is None:
+            return {
+                "enabled": False,
+                "hint": "本地数据库未启用：启动时去掉 --no-db，或注入 db / db_path",
+                "disclaimer": database.DB_DISCLAIMER,
+            }
+        return {
+            **self.db.stats(),
+            "enabled": True,
+            "table_labels": database.TABLE_LABELS,
+        }
+
+    def _db_tables(self) -> dict[str, Any]:
+        return {
+            "enabled": self.db is not None,
+            "items": self.db.tables() if self.db else [],
+            "disclaimer": database.DB_DISCLAIMER,
+        }
+
+    def _db_events(self, limit: int) -> dict[str, Any]:
+        return {
+            "enabled": self.db is not None,
+            "items": self.db.recent_events(limit) if self.db else [],
+            "disclaimer": database.DB_DISCLAIMER,
+        }
+
+    def _db_query(self, payload: dict[str, Any]) -> dict[str, Any]:
+        db = self._require_db()
+        result = db.query(
+            str(payload.get("sql") or ""),
+            payload.get("params"),
+            limit=int(payload.get("limit") or 100),
+        )
+        self.health.mark_used("local_database", detail="只读 SQL 查询")
+        return {**result, "enabled": True}
+
+    def _db_import(self, payload: dict[str, Any]) -> dict[str, Any]:
+        db = self._require_db()
+        result = db.import_legacy(str(payload.get("root") or self.root))
+        self.health.mark_used("local_database", detail="导入既有本地台账")
+        return result
+
+    def _db_export(self, payload: dict[str, Any]) -> dict[str, Any]:
+        db = self._require_db()
+        base = (self.root / ".openalpha").resolve()
+        raw = payload.get("out")
+        if raw is None or not str(raw).strip():
+            target = base / "openalpha-export.json"
+        else:
+            candidate = Path(str(raw))
+            resolved = (
+                candidate.resolve()
+                if candidate.is_absolute()
+                else (base / candidate).resolve()
+            )
+            if resolved != base and base not in resolved.parents:
+                raise ValueError("导出路径必须位于项目 .openalpha 目录内，禁止目录穿越")
+            target = resolved
+        result = db.export_json(target)
+        self.health.mark_used("local_database", detail="导出全库 JSON")
+        return result
+
+    def _db_check(self) -> dict[str, Any]:
+        db = self._require_db()
+        return {**db.integrity_check(), "enabled": True, "disclaimer": database.DB_DISCLAIMER}
+
+    def _db_snapshot_health(self) -> dict[str, Any]:
+        db = self._require_db()
+        count = db.record_health(self.health.snapshot())
+        self.health.mark_used("local_database", detail="归档健康快照")
+        return {
+            "schema_version": "openalpha.database/health-snapshot-v1",
+            "recorded": count,
+            "disclaimer": database.DB_DISCLAIMER,
+        }
+
+    def _db_vacuum(self) -> dict[str, Any]:
+        db = self._require_db()
+        result = db.vacuum()
+        self.health.mark_used("local_database", detail="整理数据库空间")
+        return {**result, "enabled": True}
+
     # ---------- API ----------
     def api(
         self,
@@ -133,6 +250,24 @@ class WebApp:
                 return 200, self._overview()
             if route == "/api/health" and method == "GET":
                 return 200, {"items": self.health.snapshot()}
+            if route == "/api/db/status" and method == "GET":
+                return 200, self._db_status()
+            if route == "/api/db/tables" and method == "GET":
+                return 200, self._db_tables()
+            if route == "/api/db/events" and method == "GET":
+                return 200, self._db_events(int(self._query(merged_query, "limit", "30")))
+            if route == "/api/db/query" and method == "POST":
+                return 200, self._db_query(self._body(body))
+            if route == "/api/db/import" and method == "POST":
+                return 200, self._db_import(self._body(body))
+            if route == "/api/db/export" and method == "POST":
+                return 200, self._db_export(self._body(body))
+            if route == "/api/db/check" and method in ("GET", "POST"):
+                return 200, self._db_check()
+            if route == "/api/db/snapshot-health" and method == "POST":
+                return 200, self._db_snapshot_health()
+            if route == "/api/db/vacuum" and method == "POST":
+                return 200, self._db_vacuum()
             if route == "/api/skills" and method == "GET":
                 return 200, {"items": sorted(self._skill_names())}
             if route == "/api/research" and method == "POST":
@@ -196,6 +331,7 @@ class WebApp:
                     name=str(payload.get("name") or ""),
                     cash=float(payload.get("cash") or 0),
                 )
+                self._db_call("归档组合", "save_portfolio", portfolio)
                 return 201, {"item": portfolio.to_dict()}
             if route.startswith("/api/portfolios/"):
                 return self._portfolio_routes(method, route, self._body(body))
@@ -217,29 +353,48 @@ class WebApp:
 
     def _overview(self) -> dict[str, Any]:
         health = self.health.snapshot()
+        capabilities = [
+            "带证据链的研究报告",
+            "七个内置分析技能（含三周期选股）",
+            "超短线 / 短线 / 中长线三周期选股引擎",
+            "量化指标与技术指标",
+            "资深交易员规则（计划/仓位/止损/体检/压力/监控/复盘）",
+            "常驻监控告警（14 类规则 + 冷却去重 + 台账）",
+            "真实行情价与证据链（第三方 · secondary）",
+            "券商下单适配与风控闸门（默认纸面预演）",
+            "实时行情与本地组合",
+            "数据源健康看板",
+            "反馈 issue 闭环",
+        ]
+        db_summary: dict[str, Any] = {"enabled": False}
+        if self.db is not None:
+            capabilities.append("本地 SQLite 数据库（统一归档 / 只读 SQL 查询 / 导出）")
+            try:
+                stats = self.db.stats()
+                db_summary = {
+                    "enabled": True,
+                    "path": stats["path"],
+                    "total_rows": stats["total_rows"],
+                    "table_count": stats["table_count"],
+                    "db_schema_version": stats["db_schema_version"],
+                    "integrity": stats["integrity"]["ok"],
+                }
+            except Exception as exc:  # 数据库异常不影响总览可用性
+                db_summary = {"enabled": True, "error": f"{type(exc).__name__}: {exc}"}
         return {
             "schema_version": "openalpha.workbench/v1",
             "version": __version__,
-            "capabilities": [
-                "带证据链的研究报告",
-                "七个内置分析技能（含三周期选股）",
-                "超短线 / 短线 / 中长线三周期选股引擎",
-                "量化指标与技术指标",
-                "资深交易员规则（计划/仓位/止损/体检/压力/监控/复盘）",
-                "常驻监控告警（14 类规则 + 冷却去重 + 台账）",
-                "真实行情价与证据链（第三方 · secondary）",
-                "券商下单适配与风控闸门（默认纸面预演）",
-                "实时行情与本地组合",
-                "数据源健康看板",
-                "反馈 issue 闭环",
-            ],
+            "capabilities": capabilities,
             "counts": {
                 "skills": len(self._skill_names()),
                 "horizons": len(screener.HORIZONS),
                 "feedback": len(self.feedback_store.list()),
                 "portfolios": len(self.portfolio_store.list()),
                 "alerts": len(self.alert_store.list()),
+                "db_rows": db_summary.get("total_rows"),
+                "db_tables": db_summary.get("table_count"),
             },
+            "database": db_summary,
             "health_summary": {
                 "ok": sum(1 for item in health if item["status"] == "ok"),
                 "error": sum(1 for item in health if item["status"] == "error"),
@@ -289,6 +444,7 @@ class WebApp:
             note_keywords=keywords,
             strict_as_of=bool(payload.get("strict_as_of")),
         )
+        self._db_call("归档研究报告", "save_report", report)
         elapsed = (time.perf_counter() - started) * 1000
         self.health.mark_used("local_notes")
         if numbers:
@@ -392,6 +548,42 @@ class WebApp:
             horizon, candidates, top_n=limit, data_sources=sources
         )
         outcome.gaps = gaps + outcome.gaps
+        self._db_call("归档选股结果", "save_screener_run", outcome)
+        for candidate in candidates:
+            self._db_call(
+                "归档选股日 K", "save_kline",
+                candidate["symbol"], candidate["bars"],
+                source=candidate["source"], quality=candidate["quality"],
+                as_of=candidate["as_of"],
+            )
+            quote = candidate.get("quote")
+            if isinstance(quote, dict):
+                observations = [
+                    {
+                        "metric": "last_price",
+                        "value": quote.get("price"),
+                        "unit": "CNY",
+                        "source": quote.get("source"),
+                        "as_of": quote.get("as_of"),
+                        "quality": quote.get("quality"),
+                        "statement": f"{candidate['symbol']} 最新价（选股快照）",
+                    }
+                ]
+                if quote.get("change_percent") is not None:
+                    observations.append(
+                        {
+                            "metric": "change_percent",
+                            "value": quote.get("change_percent"),
+                            "source": quote.get("source"),
+                            "as_of": quote.get("as_of"),
+                            "quality": quote.get("quality"),
+                            "statement": f"{candidate['symbol']} 涨跌幅（选股快照）",
+                        }
+                    )
+                self._db_call(
+                    "归档选股快照", "save_quote", candidate["symbol"], observations,
+                    source=quote.get("source"),
+                )
         elapsed = (time.perf_counter() - started) * 1000
         self.health.record(
             "screener_engine",
@@ -477,6 +669,7 @@ class WebApp:
         temp = self.rules_path.with_suffix(".tmp")
         temp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(temp, self.rules_path)
+        self._db_call("归档监控配置", "save_config", "monitor_rules", data)
         return {"saved": True, "count": len(rules), "interval": interval, "path": str(self.rules_path)}
 
     def _monitor_scan(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -500,6 +693,7 @@ class WebApp:
         )
         started = time.perf_counter()
         result = engine.scan_once()
+        self._db_call("归档监控告警", "save_alerts", result["alerts"])
         elapsed = (time.perf_counter() - started) * 1000
         self.health.record(
             "monitor_engine",
@@ -597,6 +791,7 @@ class WebApp:
         )
         self.health.mark_used("broker_guard", detail=f"风控预演 {order.symbol}")
         result = decision.to_dict()
+        self._db_call("归档风控预演", "record_event", "broker_preview", result, source="openalpha.web")
         result["live_price"] = live.to_dict() if live else None
         return result
 
@@ -620,6 +815,17 @@ class WebApp:
             )
         finally:
             self.broker_guard.dry_run = previous
+        self._db_call(
+            "归档下单结果", "save_order_event",
+            {
+                "event": "submit",
+                "approved": result["decision"]["approved"],
+                "order": result["decision"]["order"],
+                "result": result["result"],
+                "live_price": result.get("live_price"),
+            },
+            source="openalpha.web",
+        )
         self.health.mark_used("broker_guard", detail=f"提交请求 {order.symbol}")
         return result
 
@@ -642,6 +848,7 @@ class WebApp:
             }
         elapsed = (time.perf_counter() - started) * 1000
         items = [item.to_dict() for item in evidence]
+        self._db_call("归档行情快照", "save_quote", ticker, items)
         primary = items[0]
         change = next(
             (item["value"] for item in items if item["metric"] == "change_percent"), None
@@ -718,12 +925,17 @@ class WebApp:
                 quantity=float(payload.get("quantity") or 0),
                 cost=float(payload.get("cost") or 0),
             )
+            self._db_call("归档组合持仓", "save_portfolio", portfolio)
             return 200, {"item": portfolio.to_dict()}
         if method == "DELETE" and len(tail) == 2 and tail[0] == "holdings":
             portfolio = self.portfolio_store.remove_holding(portfolio_id, tail[1])
+            self._db_call("同步组合持仓", "save_portfolio", portfolio)
             return 200, {"item": portfolio.to_dict()}
         if method == "DELETE" and not tail:
-            return 200, {"deleted": self.portfolio_store.delete(portfolio_id)}
+            deleted = self.portfolio_store.delete(portfolio_id)
+            if deleted:
+                self._db_call("删除组合归档", "delete_portfolio", portfolio_id)
+            return 200, {"deleted": deleted}
         if method == "GET" and not tail:
             portfolio = self.portfolio_store.get(portfolio_id)
             if portfolio is None:
@@ -739,6 +951,7 @@ class WebApp:
             reporter=str(payload.get("reporter") or "anonymous"),
         )
         self.feedback_store.add(item)
+        self._db_call("归档反馈", "save_feedback", item)
         return {"item": item.to_dict()}
 
     def _feedback_sync(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -761,6 +974,9 @@ class WebApp:
             status = str(payload.get("status") or "")
             if not self.feedback_store.update(feedback_id, status=status):
                 return 404, {"error": f"未找到反馈 {feedback_id}"}
+            updated = self.feedback_store.get(feedback_id)
+            if updated is not None:
+                self._db_call("同步反馈状态", "save_feedback", updated)
             return 200, {"updated": True}
         if method == "GET" and parts[4:] == ["issue-body"]:
             item = self.feedback_store.get(feedback_id)
@@ -852,16 +1068,26 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="监控与下单默认接入东方财富真实行情（secondary，需核实原文）",
     )
+    parser.add_argument(
+        "--no-db",
+        action="store_true",
+        help="禁用本地 SQLite 数据库（默认在 <root>/.openalpha/openalpha.db 启用）",
+    )
     args = parser.parse_args(argv)
 
+    db_path = None
+    if not args.no_db:
+        db_path = str(Path(args.root).resolve() / ".openalpha" / "openalpha.db")
     app = WebApp(
         root=args.root,
         allow_paper_submit=args.allow_paper_submit,
         use_live_price=args.live_price,
+        db_path=db_path,
     )
     handler = type("BoundWorkbenchHandler", (WorkbenchHandler,), {"app": app})
     server = ThreadingHTTPServer((args.host, args.port), handler)
     print(f"OpenAlpha 工作台已启动：http://{args.host}:{args.port}")
+    print(f"本地数据库：{db_path or '已禁用（--no-db）'}")
     print("按 Ctrl+C 停止")
     try:
         server.serve_forever()

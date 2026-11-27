@@ -35,6 +35,7 @@ python3 -m openalpha.web.server --port 8765
 # 浏览器打开 http://127.0.0.1:8765
 # 如需在网页端显式确认后提交纸面订单，追加 --allow-paper-submit（默认仅预演）
 # 让监控与下单默认接入东方财富真实行情（第三方，secondary，需核实原文）：追加 --live-price
+# 本地 SQLite 数据库默认启用（<root>/.openalpha/openalpha.db，已 gitignore）；加 --no-db 可关闭
 python3 -m openalpha.web.server --port 8765 --live-price --allow-paper-submit
 ```
 
@@ -108,6 +109,12 @@ python3 -m openalpha.cli issue-body <反馈ID>
 
 # 本地验证一次 issue 同步（GitHub 侧由工作流自动触发）
 python3 -m openalpha.cli feedback-sync --issue-json issue.json --store data/feedback.jsonl
+
+# 本地数据库：初始化、导入既有台账、只读查询、导出与完整性检查
+python3 -m openalpha.cli db init
+python3 -m openalpha.cli db import --root .
+python3 -m openalpha.cli db status
+python3 -m openalpha.cli db query "SELECT kind, COUNT(*) AS n FROM alerts GROUP BY kind"
 ```
 
 GitHub 侧提交带 `feedback` 标签的 issue 后，`feedback-sync` 工作流会把正文解析成结构化条目，写入 `data/feedback.jsonl` 并作为提交回写仓库。同步按 issue 编号幂等，不会重复入账；维护者打上 `status:triaged` / `status:accepted` / `status:rejected` / `status:fixed` 标签即可更新台账状态，`edited` 事件会同步正文修订。
@@ -161,6 +168,29 @@ Web 工作台提供「三周期选股」页签，可切换周期查看因子口�
 
 这些规则**不预测行情、不替使用者做方向判断**：价位、权重、评分、冲击幅度均由调用方显式提供；方法论默认值（如试错仓 10–20%）只作为纪律模板。交易计划类结果固定附加交易场景专属风险提示，报告层仍保留通用免责声明。Web 工作台提供“交易员工作台”页签和 `/api/trading/capabilities`、`/api/trading/run` 接口。
 
+### 本地数据库
+
+`openalpha.database` 用标准库 `sqlite3` 把散落的本地台账统一成一个可查询、可归档、可导出的单一文件，零第三方运行时依赖：
+
+- **默认位置**：`<项目根>/.openalpha/openalpha.db`（已被 `.gitignore` 忽略）；可用 `OPENALPHA_DB_FILE` 环境变量、CLI `--db` 或 `WebApp(db_path=...)` 覆盖，传 `:memory:` 使用进程内数据库。
+- **15 张表 + 3 个只读视图**：研究报告、证据链、行情快照、日 K、选股批次与结果、告警、订单/审计事件、反馈、组合与持仓、已保存配置、健康快照、统一事件流与元信息；`v_quote_coverage` / `v_alert_by_symbol` / `v_screener_latest` 供 SQL 聚合。
+- **证据链不丢**：每张行情表都保留 `source` / `as_of` / `quality`，行内 `payload_json` 保留原始结构；缺文件、坏行、缺出处写入 `gaps`，不补造占位值。
+- **非破坏性迁移**：`db import` 只读取既有 `.openalpha/*.json` / `*.jsonl`，不修改、不删除源文件；内容哈希做主键，重复导入幂等。既有 JSON/JSONL 仍是各引擎的直接写入目标，SQLite 是统一镜像与查询层。
+- **只读 SQL 闸门**：`query()` 叠加语句白名单、`PRAGMA query_only` 与 SQLite authorizer，`INSERT` / `UPDATE` / `DELETE` / DDL / `ATTACH` / 多语句 / `load_extension` 一律拒绝，并限制返回行数。
+- **Web 联动**：工作台默认启用数据库（启动加 `--no-db` 关闭），研究报告、行情快照、选股（含日 K）、监控告警、下单、反馈、组合与健康快照会镜像入库；「本地数据库」页签提供状态、表结构、维护操作、只读 SQL 查询与事件流。
+
+```bash
+python3 -m openalpha.cli db init                        # 建表 / 幂等升级结构
+python3 -m openalpha.cli db status --json              # 路径、表行数、完整性
+python3 -m openalpha.cli db tables                     # 表结构与只读视图
+python3 -m openalpha.cli db import --root .            # 导入既有台账（源文件只读、幂等）
+python3 -m openalpha.cli db query "SELECT symbol, COUNT(*) AS n FROM alerts GROUP BY symbol"
+python3 -m openalpha.cli db query "SELECT * FROM quotes WHERE symbol = ?" --params '["600519"]'
+python3 -m openalpha.cli db events --limit 20
+python3 -m openalpha.cli db export --out .openalpha/openalpha-export.json
+python3 -m openalpha.cli db check && python3 -m openalpha.cli db vacuum
+```
+
 ### 本地 Web 工作台（金融一体化）
 
 `openalpha.web` 用标准库 HTTP 服务把现有能力接到一个本地控制台，无第三方运行时依赖，服务默认绑定 `127.0.0.1`：
@@ -174,8 +204,9 @@ Web 工作台提供「三周期选股」页签，可切换周期查看因子口�
 - **行情与组合**：A 股实时行情来自东方财富公开接口（第三方，非一手来源，标注“需核实原文”）；日 K 序列仅供指标类监控规则使用；组合持仓与现金只保存在本地 JSON，估值时才请求行情，失败持仓写入缺口。
 - **数据源健康**：展示每个 provider / 工具的最近调用状态、耗时、失败次数与原因；进程重启后重置为未调用。
 - **反馈闭环**：录入反馈、生成 issue 正文、模拟 issue 同步与状态标签流转，和 GitHub Action 共用同一套台账解析逻辑。
+- **本地数据库**：查看 SQLite 文件路径、结构版本、各表行数与完整性；导入既有 JSON/JSONL 台账、归档健康快照、导出全库 JSON、完整性检查与 VACUUM；执行只读 SQL 并查看表结构与统一事件流。默认启用，启动加 `--no-db` 关闭。
 
-常用接口：`/api/overview`、`/api/research`、`/api/quant`、`/api/screener/horizons`、`/api/screener/run`、`/api/trading/capabilities`、`/api/trading/run`、`/api/monitor/rules`、`/api/monitor/config`、`/api/monitor/scan`、`/api/monitor/alerts`、`/api/broker/config`、`/api/broker/live-price`、`/api/broker/plans`、`/api/broker/preview`、`/api/broker/submit`、`/api/broker/orders`、`/api/broker/audit`、`/api/quote`、`/api/portfolios`、`/api/health`、`/api/feedback`。行情当前只覆盖 6 位 A 股代码；接口无数据或网络失败时返回数据缺口，不返回缓存价或占位价。展示层采用「深色侧边导航 + 浅色内容区」：十个页签按研究与数据 / 交易与执行 / 系统与协作分组，页头随页签切换并记忆 URL hash；总览页含 Hero、KPI 指标卡、能力标签、六步数据链路与九个快速入口。表格统一放进可滚动容器，JSON 输入框不软折行，加载态带 spinner，操作结果用 Toast 反馈；量化序列图带网格、渐变面积与首末点标记，按红涨绿跌着色。所有页面固定显示免责声明，页脚常驻风险提示条。
+常用接口：`/api/overview`、`/api/research`、`/api/quant`、`/api/screener/horizons`、`/api/screener/run`、`/api/trading/capabilities`、`/api/trading/run`、`/api/monitor/rules`、`/api/monitor/config`、`/api/monitor/scan`、`/api/monitor/alerts`、`/api/broker/config`、`/api/broker/live-price`、`/api/broker/plans`、`/api/broker/preview`、`/api/broker/submit`、`/api/broker/orders`、`/api/broker/audit`、`/api/quote`、`/api/portfolios`、`/api/health`、`/api/feedback`、`/api/db/status`、`/api/db/tables`、`/api/db/query`、`/api/db/events`、`/api/db/import`、`/api/db/export`、`/api/db/check`、`/api/db/snapshot-health`、`/api/db/vacuum`。行情当前只覆盖 6 位 A 股代码；接口无数据或网络失败时返回数据缺口，不返回缓存价或占位价。展示层采用「深色侧边导航 + 浅色内容区」：十一个页签按研究与数据 / 交易与执行 / 系统与协作分组，页头随页签切换并记忆 URL hash；总览页含 Hero、KPI 指标卡、能力标签、六步数据链路与十个快速入口。表格统一放进可滚动容器，JSON 输入框不软折行，加载态带 spinner，操作结果用 Toast 反馈；量化序列图带网格、渐变面积与首末点标记，按红涨绿跌着色。所有页面固定显示免责声明，页脚常驻风险提示条。
 
 ## 项目结构
 
@@ -193,6 +224,7 @@ src/openalpha/
   calendar.py        # 交易日历协议与周末校验实现
   fiscal.py          # 可配置财年与对齐检查
   portfolio.py       # 本地组合台账与按需估值（不落盘外部价格）
+  database.py        # 标准库 SQLite 本地数据库：统一归档、只读 SQL、幂等导入、导出
   health.py          # provider / 工具健康度内存台账
   analysis/          # 综合器、冲突检测、发布前审计、Markdown/JSON 渲染
   tools/             # 计算器、量化、三周期选股、交易员规则、本地笔记检索、行情工具
@@ -215,7 +247,7 @@ docs/                # 架构、插件指南、数据规范
 
 ## 路线图
 
-见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.12（P0 + P1 + 七项内置技能 + 反馈自动同步 + 本地一体化工作台 + 资深交易员规则 + 常驻监控与受控下单 + 真实行情联动 + 展示层重构 + 三周期选股）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、七个内置技能、反馈 issue 自动同步、A 股行情与日 K provider、本地组合、数据源健康看板、14 类常驻监控告警与默认纸面的券商下单适配层均可用；监控与下单已接入东方财富真实行情，取价证据进入风控检查与审计链，真实数据演练记录见 [reports/live-trade-2026-11-27.md](reports/live-trade-2026-11-27.md)。新增超短线 / 短线 / 中长线三周期选股：候选池显式输入、真实日 K 驱动、逐因子证据链、缺因子重新归一化权重，CLI `screen` 与 Web 页签均可运行；未取得带出处的基本面数据时中长线只按价格序列排序并标为部分置信度。社区评测数据集与更丰富市场的数据源仍在共建。技能默认不启用，用 `--skills all` 或注册接口开启。真实券商下单接口需调用方自行注入持牌券商官方客户端，本仓库不内置任何券商协议或密钥，也从未发送真实资金委托。展示层已重构为分组侧边导航、Hero 总览、KPI 与能力矩阵、数据链路图、快速入口、可滚动表格、加载态与 Toast 反馈，并保留红涨绿跌与固定免责声明。
+见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.13（P0 + P1 + 七项内置技能 + 反馈自动同步 + 本地一体化工作台 + 资深交易员规则 + 常驻监控与受控下单 + 真实行情联动 + 展示层重构 + 三周期选股 + 本地数据库）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、七个内置技能、反馈 issue 自动同步、A 股行情与日 K provider、本地组合、数据源健康看板、14 类常驻监控告警与默认纸面的券商下单适配层均可用；监控与下单已接入东方财富真实行情，取价证据进入风控检查与审计链，真实数据演练记录见 [reports/live-trade-2026-11-27.md](reports/live-trade-2026-11-27.md)。新增超短线 / 短线 / 中长线三周期选股：候选池显式输入、真实日 K 驱动、逐因子证据链、缺因子重新归一化权重，CLI `screen` 与 Web 页签均可运行；未取得带出处的基本面数据时中长线只按价格序列排序并标为部分置信度。社区评测数据集与更丰富市场的数据源仍在共建。技能默认不启用，用 `--skills all` 或注册接口开启。真实券商下单接口需调用方自行注入持牌券商官方客户端，本仓库不内置任何券商协议或密钥，也从未发送真实资金委托。展示层已重构为分组侧边导航、Hero 总览、KPI 与能力矩阵、数据链路图、快速入口、可滚动表格、加载态与 Toast 反馈，并保留红涨绿跌与固定免责声明。新增标准库 SQLite 本地数据库：15 张表 + 3 个只读视图统一归档报告、证据链、行情、日 K、选股、告警、订单审计、反馈、组合与健康快照，`db` CLI 与 Web「本地数据库」页签支持幂等导入既有台账、只读 SQL 查询、全库导出与完整性检查；既有 JSON/JSONL 台账保持原样，导入只读不改动源文件，行情证据始终保留来源、时点与等级。
 
 ## 许可
 

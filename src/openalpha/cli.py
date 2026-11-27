@@ -5,11 +5,12 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sqlite3
 from datetime import date
 from pathlib import Path
 from typing import Any, Sequence
 
-from . import broker, monitor, screener
+from . import broker, database, monitor, screener
 from .agent import ResearchAgent, create_default_registry
 from .analysis import render_json, render_markdown
 from .calendar import CNTradingCalendar
@@ -20,6 +21,9 @@ from .providers import (
     CNInfoAnnouncementProvider,
     EastmoneyKlineProvider,
     EastmoneyQuoteProvider,
+    LocalKlineProvider,
+    local_data_dir,
+    normalize_local_code,
 )
 from .skills import builtin_skills, register_builtin_skills
 
@@ -106,10 +110,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     watch.add_argument(
         "--kline-provider",
-        choices=["eastmoney"],
+        choices=["eastmoney", "local"],
         default="eastmoney",
-        help="日 K 源，默认接入东方财富公开日 K（真实数据，secondary）",
+        help="日 K 源：eastmoney 东方财富公开日 K / local 本机 parquet 行情库（secondary）",
     )
+    watch.add_argument("--data-root", help="本地行情库根目录（--kline-provider local 时生效）")
 
     alerts = sub.add_parser("alert-list", help="查看告警台账")
     alerts.add_argument("--limit", type=int, default=50)
@@ -157,6 +162,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-quote", action="store_true", help="不取实时快照，仅用日 K 计算因子",
     )
     screen.add_argument(
+        "--source", choices=["eastmoney", "local"], default="eastmoney",
+        help="日 K 数据源：eastmoney 东方财富公开接口 / local 本机 parquet 行情库（离线）",
+    )
+    screen.add_argument(
+        "--data-root", help="本地行情库根目录，默认 $OPENALPHA_LOCAL_DATA 或 ~/.openclaw/workspace/quant/data",
+    )
+    screen.add_argument(
+        "--as-of", help="时点截断：只用该日期及之前的日 K（YYYY-MM-DD），避免未来函数",
+    )
+    screen.add_argument(
         "--fundamentals",
         help="基本面 JSON 文件：以代码为键，每项需带 value/source/as_of/quality",
     )
@@ -164,11 +179,222 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="输出完整结果与证据链 JSON（默认输出摘要）",
     )
 
+    data = sub.add_parser("data", help="本地行情库：体检 / 建 catalog 索引")
+    data.add_argument("--data-root", help="本地行情库根目录，默认 $OPENALPHA_LOCAL_DATA 或 ~/.openclaw/workspace/quant/data")
+    data.add_argument("--build", action="store_true", help="重建 catalog 索引（合并去重，供选股/监控快速取数）")
+    data.add_argument("--catalog", help="catalog 路径，默认 .openalpha/local_catalog.parquet")
+    data.add_argument("--probe", help="试读指定代码，如 600519")
+    data.add_argument("--json", action="store_true", help="输出 JSON")
+
+    # 本地数据库：标准库 SQLite，统一归档与只读查询
+    db_parent = argparse.ArgumentParser(add_help=False)
+    db_parent.add_argument(
+        "--db",
+        help="数据库路径，默认 .openalpha/openalpha.db 或 OPENALPHA_DB_FILE 环境变量",
+    )
+    db = sub.add_parser("db", help="本地 SQLite 数据库：建库、导入、只读查询、导出")
+    db_sub = db.add_subparsers(dest="db_command", required=True)
+    db_sub.add_parser("init", parents=[db_parent], help="初始化 / 幂等升级表结构")
+    db_status = db_sub.add_parser("status", parents=[db_parent], help="查看库路径、表行数与完整性")
+    db_status.add_argument("--json", action="store_true", help="输出 JSON")
+    db_sub.add_parser("tables", parents=[db_parent], help="列出表结构与只读视图")
+    db_query = db_sub.add_parser("query", parents=[db_parent], help="执行单条只读 SQL")
+    db_query.add_argument("sql", help="只读 SQL：SELECT / WITH / EXPLAIN / VALUES")
+    db_query.add_argument("--params", help="绑定参数，JSON 数组或对象")
+    db_query.add_argument("--limit", type=int, default=100, help="最多返回行数，默认 100")
+    db_query.add_argument("--json", action="store_true", help="输出 JSON（默认输出表格）")
+    db_import = db_sub.add_parser(
+        "import", parents=[db_parent],
+        help="导入既有 .openalpha JSON / JSONL 台账（源文件只读、不删除）",
+    )
+    db_import.add_argument("--root", default=str(Path.cwd()), help="项目根目录，默认当前目录")
+    db_import.add_argument("--json", action="store_true", help="输出 JSON")
+    db_export = db_sub.add_parser("export", parents=[db_parent], help="导出全库为 JSON 文件")
+    db_export.add_argument("--out", required=True, help="导出路径（不能与数据库文件相同）")
+    db_check = db_sub.add_parser("check", parents=[db_parent], help="运行 PRAGMA integrity_check")
+    db_check.add_argument("--json", action="store_true", help="输出 JSON")
+    db_sub.add_parser("vacuum", parents=[db_parent], help="整理数据库空间")
+    db_events = db_sub.add_parser("events", parents=[db_parent], help="查看最近的统一事件流")
+    db_events.add_argument("--limit", type=int, default=30)
+    db_events.add_argument("--json", action="store_true", help="输出 JSON")
+
     return parser
+
+
+def _run_db(args: argparse.Namespace) -> int:
+    try:
+        db = database.LocalDatabase(args.db)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(f"数据库错误：{exc}")
+        return 2
+    try:
+        command = args.db_command
+        if command == "init":
+            info = db.initialize()
+            print(f"本地数据库已就绪：{info['path']}")
+            print(
+                f"结构版本 {info['db_schema_version']} · {info['tables']} 张表 · "
+                f"{info['views']} 个只读视图"
+            )
+            return 0
+        if command == "status":
+            stats = db.stats()
+            if args.json:
+                print(json.dumps(stats, ensure_ascii=False, indent=2))
+            else:
+                print(f"路径：{stats['path']}")
+                print(
+                    f"大小：{stats['size_bytes']} 字节 · SQLite {stats['sqlite_version']} · "
+                    f"结构版本 {stats['db_schema_version']}"
+                )
+                print(
+                    f"完整性：{stats['integrity']['detail']} · 共 {stats['total_rows']} 行 / "
+                    f"{stats['table_count']} 张表"
+                )
+                for name, count in stats["tables"].items():
+                    print(f"  {name:<20} {count:>6}  · {database.TABLE_LABELS.get(name, '')}")
+            return 0
+        if command == "tables":
+            for item in db.tables():
+                print(f"[{item['kind']}] {item['name']} · {item['label']}")
+                columns = ", ".join(
+                    col["name"] + ("*" if col["pk"] else "") + ":" + str(col["type"])
+                    for col in item["columns"]
+                )
+                if columns:
+                    print("    " + columns)
+            return 0
+        if command == "query":
+            params = json.loads(args.params) if args.params else None
+            result = db.query(args.sql, params, limit=args.limit)
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                columns = result["columns"]
+                print("\t".join(columns))
+                for row in result["rows"]:
+                    print(
+                        "\t".join(
+                            "" if row.get(column) is None else str(row.get(column))
+                            for column in columns
+                        )
+                    )
+                footer = f"{result['row_count']} 行"
+                if result["truncated"]:
+                    footer += f"（已截断，上限 {result['max_rows']} 行）"
+                print(footer + " · 只读查询")
+            return 0
+        if command == "import":
+            result = db.import_legacy(args.root)
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(f"导入根目录：{result['root']}")
+                for name, counts in result["imported"].items():
+                    print(
+                        f"  {name:<16} 读取 {counts['rows']} 条 · 新增 {counts['inserted']} 条"
+                    )
+                if result["skipped"]:
+                    print("跳过的源：" + ", ".join(result["skipped"]))
+                if result["gaps"]:
+                    print(f"数据缺口（{len(result['gaps'])} 项）：")
+                    for gap in result["gaps"][:8]:
+                        print("  - " + gap)
+                print("源台账未被修改；内容哈希主键保证重复导入幂等。")
+            return 0
+        if command == "export":
+            result = db.export_json(args.out)
+            print(f"已导出 {result['path']}（{result['bytes']} 字节）")
+            print("表行数：" + ", ".join(f"{key}={value}" for key, value in result["tables"].items()))
+            return 0
+        if command == "check":
+            result = db.integrity_check()
+            print(
+                json.dumps(result, ensure_ascii=False)
+                if args.json
+                else f"完整性：{result['detail']}"
+            )
+            return 0 if result["ok"] else 1
+        if command == "vacuum":
+            result = db.vacuum()
+            label = "完成" if result["vacuumed"] else result["detail"]
+            print(f"VACUUM：{label} · {result['size_bytes']} 字节")
+            return 0
+        if command == "events":
+            items = db.recent_events(args.limit)
+            if args.json:
+                print(json.dumps(items, ensure_ascii=False, indent=2))
+            else:
+                for item in items:
+                    print(f"{item['created_at']}\t{item['event_type']}\t{item['source']}")
+            return 0
+    except (OSError, ValueError, TypeError, json.JSONDecodeError, sqlite3.Error) as exc:
+        print(f"输入错误：{exc}")
+        return 2
+    finally:
+        db.close()
+    return 2
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    if args.command == "db":
+        return _run_db(args)
+
+    if args.command == "data":
+        if args.build:
+            from .providers.local_catalog import build_catalog, catalog_path
+
+            target = args.catalog or catalog_path()
+            try:
+                info = build_catalog(LocalKlineProvider(args.data_root).data_root, target)
+            except RuntimeError as exc:
+                print(f"构建失败：{exc}")
+                return 1
+            if args.json:
+                print(json.dumps(info, ensure_ascii=False, indent=2))
+            else:
+                print(f"catalog 已生成：{info['catalog']}")
+                print(
+                    f"标的 {info['symbols']} 只 · 行数 {info['rows']} · "
+                    f"{info['first_date']} ~ {info['last_date']}"
+                )
+                if info["skipped"]:
+                    print(f"跳过文件：{', '.join(info['skipped'])}")
+            return 0
+        provider = LocalKlineProvider(args.data_root, catalog=args.catalog)
+        info: dict[str, Any] = provider.coverage()
+        info["available"] = provider.available()
+        if args.probe:
+            try:
+                series = provider.fetch_series(args.probe, limit=500)
+                info["probe"] = {
+                    "symbol": args.probe,
+                    "code": normalize_local_code(args.probe),
+                    "bars": len(series),
+                    "first": series[0]["date"],
+                    "last": series[-1]["date"],
+                    "last_close": series[-1]["close"],
+                }
+            except Exception as exc:  # 缺口原样报告，不补造
+                info["probe"] = {"symbol": args.probe, "error": str(exc)}
+        if args.json:
+            print(json.dumps(info, ensure_ascii=False, indent=2))
+        else:
+            print(f"本地行情库：{info['data_root']}")
+            print(f"可用：{'是' if info['available'] else '否'} · 收录标的 {info['symbols']} 只 · 最新交易日 {info.get('latest_date') or '缺失'}")
+            print(f"数据文件：{', '.join(info.get('files') or ['无'])}")
+            probe = info.get("probe")
+            if probe:
+                if "error" in probe:
+                    print(f"试读 {probe['symbol']}：数据缺口 — {probe['error']}")
+                else:
+                    print(
+                        f"试读 {probe['symbol']}：{probe['bars']} 根日 K，"
+                        f"{probe['first']} ~ {probe['last']}，末日收盘 {probe['last_close']:g}"
+                    )
+        return 0 if info["available"] else 1
 
     if args.command == "screen":
         try:
@@ -182,12 +408,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 if not isinstance(fundamentals, dict):
                     raise ValueError("--fundamentals 文件内容必须是以代码为键的对象")
+            if args.source == "local":
+                kline_provider: Any = LocalKlineProvider(args.data_root)
+                quote_provider: Any = None  # 离线库只有日 K，实时快照必须联网取，避免混口径
+            else:
+                kline_provider = EastmoneyKlineProvider()
+                quote_provider = None if args.no_quote else EastmoneyQuoteProvider()
             candidates, gaps, sources = screener.collect(
                 raw_symbols,
-                kline_provider=EastmoneyKlineProvider(),
-                quote_provider=None if args.no_quote else EastmoneyQuoteProvider(),
+                kline_provider=kline_provider,
+                quote_provider=quote_provider,
                 kline_limit=args.kline_limit,
                 fundamentals=fundamentals,
+                as_of=args.as_of,
             )
             outcome = screener.run_screen(
                 args.horizon, candidates, top_n=args.limit, data_sources=sources
@@ -318,10 +551,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (OSError, json.JSONDecodeError, ValueError) as exc:
             print(f"输入错误：{exc}")
             return 2
+        if args.kline_provider == "local":
+            kline_source: Any = LocalKlineProvider(args.data_root)
+        else:
+            kline_source = EastmoneyKlineProvider()
         engine = monitor.MonitorEngine(
             rules,
             quote_provider=EastmoneyQuoteProvider(),
-            kline_provider=EastmoneyKlineProvider(),
+            kline_provider=kline_source,
             store=monitor.AlertStore(args.alert_store),
             seen_store=monitor.SeenStore(args.seen_store),
         )

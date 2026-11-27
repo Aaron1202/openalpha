@@ -1,0 +1,1067 @@
+"""本地 SQLite 数据库：把散落的本地台账统一成可查询、可归档、可导出的单一文件。
+
+设计约束
+--------
+- 仅用标准库 ``sqlite3``，零第三方运行时依赖。默认文件位于 ``.openalpha/openalpha.db``
+  （已被 .gitignore 忽略），可用环境变量 ``OPENALPHA_DB_FILE`` 覆盖，或传 ``:memory:``
+  使用进程内数据库。
+- 不编造数据：所有落库的行情 / 证据都保留 ``source`` / ``as_of`` / ``quality``；
+  缺文件、坏行、缺出处一律写入 ``gaps``，不用占位值补齐。
+- 只读查询：``query()`` 叠加语句白名单、``PRAGMA query_only`` 与 SQLite authorizer，
+  禁止任何写入、DDL、附加数据库或加载扩展。
+- 兼容既有台账：``import_legacy()`` 只读取既有 JSON / JSONL，不修改、不删除源文件；
+  以内容哈希做主键，重复导入幂等。
+- 既有 JSON / JSONL 仍是各引擎的直接写入目标；SQLite 是统一镜像、归档与查询层，
+  Web / CLI 在关键动作后把结构化结果镜像入库，避免改动既有引擎的写入语义。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+from .models import DISCLAIMER, SOURCE_QUALITY
+
+SCHEMA_VERSION = 1
+DB_ENV = "OPENALPHA_DB_FILE"
+DEFAULT_DB_PATH = Path(".openalpha") / "openalpha.db"
+MAX_QUERY_ROWS = 500
+
+DB_DISCLAIMER = (
+    "本地数据库仅归档本机已产生的数据，不新增、不推断、不补造任何行情或结论；"
+    "第三方行情固定标注为 secondary（需核实原文）。" + DISCLAIMER
+)
+
+# ---------------------------------------------------------------------------
+# 表结构：每张表都保留来源 / 时点 / 来源等级，行级 payload_json 保留原始结构
+# ---------------------------------------------------------------------------
+TABLE_DDL: dict[str, str] = {
+    "meta": """CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    )""",
+    "reports": """CREATE TABLE IF NOT EXISTS reports (
+        id TEXT PRIMARY KEY,
+        question TEXT NOT NULL,
+        generated_at TEXT,
+        as_of TEXT,
+        findings_count INTEGER NOT NULL DEFAULT 0,
+        gaps_count INTEGER NOT NULL DEFAULT 0,
+        flags_count INTEGER NOT NULL DEFAULT 0,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""",
+    "evidence": """CREATE TABLE IF NOT EXISTS evidence (
+        id TEXT PRIMARY KEY,
+        report_id TEXT NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+        statement TEXT NOT NULL,
+        source TEXT NOT NULL,
+        as_of TEXT,
+        quality TEXT NOT NULL,
+        metric TEXT,
+        value REAL,
+        unit TEXT,
+        citation TEXT,
+        payload_json TEXT NOT NULL
+    )""",
+    "quotes": """CREATE TABLE IF NOT EXISTS quotes (
+        id TEXT PRIMARY KEY,
+        symbol TEXT NOT NULL,
+        metric TEXT NOT NULL,
+        value REAL,
+        unit TEXT,
+        source TEXT NOT NULL,
+        as_of TEXT,
+        quality TEXT NOT NULL,
+        statement TEXT,
+        recorded_at TEXT NOT NULL
+    )""",
+    "kline_bars": """CREATE TABLE IF NOT EXISTS kline_bars (
+        symbol TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        source TEXT NOT NULL,
+        open REAL,
+        high REAL,
+        low REAL,
+        close REAL,
+        volume REAL,
+        amount REAL,
+        as_of TEXT,
+        quality TEXT NOT NULL,
+        PRIMARY KEY (symbol, trade_date, source)
+    )""",
+    "screener_runs": """CREATE TABLE IF NOT EXISTS screener_runs (
+        id TEXT PRIMARY KEY,
+        horizon TEXT NOT NULL,
+        as_of TEXT,
+        universe_size INTEGER,
+        scored_count INTEGER,
+        selected_count INTEGER,
+        top_n INTEGER,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""",
+    "screener_results": """CREATE TABLE IF NOT EXISTS screener_results (
+        run_id TEXT NOT NULL REFERENCES screener_runs(id) ON DELETE CASCADE,
+        symbol TEXT NOT NULL,
+        rank INTEGER,
+        score REAL,
+        status TEXT,
+        confidence TEXT,
+        selected INTEGER,
+        payload_json TEXT NOT NULL,
+        PRIMARY KEY (run_id, symbol)
+    )""",
+    "alerts": """CREATE TABLE IF NOT EXISTS alerts (
+        id TEXT PRIMARY KEY,
+        rule_id TEXT,
+        symbol TEXT,
+        kind TEXT,
+        level TEXT,
+        message TEXT,
+        value REAL,
+        threshold REAL,
+        triggered_at TEXT,
+        source TEXT,
+        as_of TEXT,
+        quality TEXT
+    )""",
+    "order_events": """CREATE TABLE IF NOT EXISTS order_events (
+        id TEXT PRIMARY KEY,
+        event TEXT,
+        order_id TEXT,
+        client_order_id TEXT,
+        status TEXT,
+        symbol TEXT,
+        side TEXT,
+        quantity REAL,
+        price REAL,
+        broker TEXT,
+        recorded_at TEXT,
+        payload_json TEXT NOT NULL
+    )""",
+    "feedback": """CREATE TABLE IF NOT EXISTS feedback (
+        id TEXT PRIMARY KEY,
+        kind TEXT,
+        status TEXT,
+        reporter TEXT,
+        target TEXT,
+        content TEXT,
+        created_at TEXT,
+        payload_json TEXT NOT NULL
+    )""",
+    "portfolios": """CREATE TABLE IF NOT EXISTS portfolios (
+        id TEXT PRIMARY KEY,
+        name TEXT,
+        cash REAL,
+        created_at TEXT,
+        payload_json TEXT NOT NULL
+    )""",
+    "holdings": """CREATE TABLE IF NOT EXISTS holdings (
+        portfolio_id TEXT NOT NULL REFERENCES portfolios(id) ON DELETE CASCADE,
+        ticker TEXT NOT NULL,
+        quantity REAL,
+        cost REAL,
+        PRIMARY KEY (portfolio_id, ticker)
+    )""",
+    "configs": """CREATE TABLE IF NOT EXISTS configs (
+        name TEXT PRIMARY KEY,
+        payload_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
+    "health_events": """CREATE TABLE IF NOT EXISTS health_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT,
+        kind TEXT,
+        status TEXT,
+        detail TEXT,
+        latency_ms REAL,
+        calls INTEGER,
+        failures INTEGER,
+        checked_at TEXT,
+        recorded_at TEXT NOT NULL
+    )""",
+    "event_log": """CREATE TABLE IF NOT EXISTS event_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_type TEXT NOT NULL,
+        source TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""",
+}
+
+TABLE_ORDER = tuple(TABLE_DDL)
+
+TABLE_LABELS: dict[str, str] = {
+    "meta": "数据库元信息（结构版本、创建时间）",
+    "reports": "研究报告",
+    "evidence": "证据链（逐条来源 / 时点 / 等级）",
+    "quotes": "行情快照观测",
+    "kline_bars": "日 K 线",
+    "screener_runs": "选股批次",
+    "screener_results": "选股结果明细",
+    "alerts": "监控告警",
+    "order_events": "订单与风控审计事件",
+    "feedback": "社区反馈",
+    "portfolios": "本地组合",
+    "holdings": "组合持仓",
+    "configs": "已保存配置",
+    "health_events": "健康快照",
+    "event_log": "统一事件流",
+}
+
+VIEW_DDL: dict[str, str] = {
+    "v_quote_coverage": """CREATE VIEW IF NOT EXISTS v_quote_coverage AS
+        SELECT symbol, metric, COUNT(*) AS observations, MAX(recorded_at) AS last_recorded_at
+        FROM quotes GROUP BY symbol, metric""",
+    "v_alert_by_symbol": """CREATE VIEW IF NOT EXISTS v_alert_by_symbol AS
+        SELECT symbol, kind, COUNT(*) AS total, MAX(triggered_at) AS last_triggered_at
+        FROM alerts GROUP BY symbol, kind""",
+    "v_screener_latest": """CREATE VIEW IF NOT EXISTS v_screener_latest AS
+        SELECT horizon, MAX(created_at) AS last_run, COUNT(*) AS runs
+        FROM screener_runs GROUP BY horizon""",
+}
+
+VIEW_ORDER = tuple(VIEW_DDL)
+
+INDEX_DDL: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS idx_evidence_report ON evidence(report_id)",
+    "CREATE INDEX IF NOT EXISTS idx_evidence_metric ON evidence(metric, source, as_of)",
+    "CREATE INDEX IF NOT EXISTS idx_quotes_symbol_metric ON quotes(symbol, metric, as_of)",
+    "CREATE INDEX IF NOT EXISTS idx_kline_symbol_date ON kline_bars(symbol, trade_date)",
+    "CREATE INDEX IF NOT EXISTS idx_alerts_triggered ON alerts(triggered_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_order_events_time ON order_events(recorded_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_event_log_type ON event_log(event_type, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_screener_runs_time ON screener_runs(created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_health_events_name ON health_events(name, recorded_at DESC)",
+)
+
+SCHEMA_SQL = "\n".join(
+    [sql.strip() + ";" for sql in TABLE_DDL.values()]
+    + [sql.strip() + ";" for sql in VIEW_DDL.values()]
+    + [sql.strip() + ";" for sql in INDEX_DDL]
+)
+
+# 既有本地台账：导入时只读取，不改动源文件
+LEGACY_FILES: dict[str, str] = {
+    "portfolios": "portfolios.json",
+    "feedback": "feedback.jsonl",
+    "alerts": "alerts.jsonl",
+    "broker_audit": "broker_audit.jsonl",
+    "paper_orders": "paper_orders.jsonl",
+    "manual_orders": "manual_orders.jsonl",
+    "live_orders": "live_orders.jsonl",
+    "configs": "monitor_rules.json",
+    "monitor_seen": "monitor_seen.json",
+}
+
+_READ_ACTIONS = frozenset(
+    action
+    for action in (
+        getattr(sqlite3, "SQLITE_SELECT", None),
+        getattr(sqlite3, "SQLITE_READ", None),
+        getattr(sqlite3, "SQLITE_FUNCTION", None),
+        getattr(sqlite3, "SQLITE_RECURSIVE", None),
+    )
+    if action is not None
+)
+_DENIED_FUNCTIONS = frozenset({"load_extension", "writefile", "edit", "fts3_tokenizer"})
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _hash(*parts: Any) -> str:
+    raw = "\x1f".join(str(part) for part in parts)
+    return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:24]
+
+
+def _float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return number if math.isfinite(number) else None
+    return None
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    if hasattr(value, "to_dict"):
+        result = value.to_dict()
+    elif isinstance(value, dict):
+        result = dict(value)
+    else:
+        raise ValueError("记录必须是对象或实现 to_dict()")
+    if not isinstance(result, dict):
+        raise ValueError("记录必须是对象")
+    return result
+
+
+def resolve_db_path(path: str | Path | None = None) -> str:
+    """返回数据库路径字符串；未指定时读环境变量，再回退到默认路径。"""
+    return str(path if path is not None else os.getenv(DB_ENV, str(DEFAULT_DB_PATH)))
+
+
+class LocalDatabase:
+    """单一 SQLite 文件数据库；线程安全、可重复初始化、查询只读。"""
+
+    def __init__(self, path: str | Path | None = None, *, auto_init: bool = True) -> None:
+        raw = resolve_db_path(path)
+        self.path: Path | None = None if raw == ":memory:" else Path(raw).expanduser()
+        self._lock = threading.RLock()
+        self._conn: sqlite3.Connection | None = None
+        if auto_init:
+            try:
+                self.initialize()
+            except Exception:
+                self.close()
+                raise
+
+    # ---------- 连接与结构 ----------
+    def _connect(self) -> sqlite3.Connection:
+        if self._conn is None:
+            if self.path is None:
+                conn = sqlite3.connect(":memory:", check_same_thread=False, timeout=30)
+            else:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=30)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA busy_timeout = 5000")
+            try:
+                conn.execute("PRAGMA journal_mode = WAL")
+            except sqlite3.DatabaseError:
+                pass  # 内存库不支持 WAL，忽略即可
+            self._conn = conn
+        return self._conn
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            conn = self._connect()
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+    def initialize(self) -> dict[str, Any]:
+        """建表 / 幂等升级；返回结构版本与表数量。"""
+        with self._lock:
+            conn = self._connect()
+            current = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if current > SCHEMA_VERSION:
+                raise ValueError(
+                    f"数据库结构版本 {current} 高于当前程序支持的 {SCHEMA_VERSION}，请升级 OpenAlpha"
+                )
+            conn.executescript(SCHEMA_SQL)
+            if current < SCHEMA_VERSION:
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            conn.execute(
+                "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO meta (key, value) VALUES ('created_at', ?)",
+                (_now(),),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('disclaimer', ?)",
+                (DB_DISCLAIMER,),
+            )
+            conn.commit()
+        return {
+            "schema_version": "openalpha.database/init-v1",
+            "db_schema_version": SCHEMA_VERSION,
+            "tables": len(TABLE_ORDER),
+            "views": len(VIEW_ORDER),
+            "path": self.display_path(),
+        }
+
+    def display_path(self) -> str:
+        return ":memory:" if self.path is None else str(self.path)
+
+    def _append_event(
+        self, conn: sqlite3.Connection, event_type: str, payload: Any, source: str
+    ) -> None:
+        conn.execute(
+            "INSERT INTO event_log (event_type, source, payload_json, created_at) VALUES (?, ?, ?, ?)",
+            (str(event_type), str(source), _json(payload), _now()),
+        )
+
+    def record_event(self, event_type: str, payload: Any, *, source: str = "openalpha") -> None:
+        with self._transaction() as conn:
+            self._append_event(conn, event_type, payload, source)
+
+    # ---------- 写入：研究报告与证据链 ----------
+    def save_report(self, report: Any, *, source: str = "openalpha.research") -> str:
+        data = _as_dict(report)
+        if not str(data.get("question") or "").strip():
+            raise ValueError("报告必须带 question")
+        payload = _json(data)
+        rid = _hash("report", payload)
+        findings = data.get("findings") or []
+        evidence_rows: list[tuple[Any, ...]] = []
+        for index, finding in enumerate(findings):
+            if not isinstance(finding, dict):
+                continue
+            for evidence in finding.get("evidence") or []:
+                if not isinstance(evidence, dict):
+                    continue
+                ev_payload = _json(evidence)
+                evidence_rows.append(
+                    (
+                        _hash("evidence", rid, index, ev_payload),
+                        rid,
+                        str(evidence.get("statement") or ""),
+                        str(evidence.get("source") or "未标注来源"),
+                        evidence.get("as_of"),
+                        str(evidence.get("quality") or "unverified"),
+                        evidence.get("metric"),
+                        _float(evidence.get("value")),
+                        evidence.get("unit"),
+                        evidence.get("citation"),
+                        ev_payload,
+                    )
+                )
+        with self._transaction() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO reports
+                (id, question, generated_at, as_of, findings_count, gaps_count, flags_count, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    rid,
+                    str(data.get("question") or ""),
+                    data.get("generated_at"),
+                    data.get("as_of"),
+                    len(findings),
+                    len(data.get("gaps") or []),
+                    len(data.get("flags") or []),
+                    payload,
+                    _now(),
+                ),
+            )
+            conn.executemany(
+                """INSERT OR REPLACE INTO evidence
+                (id, report_id, statement, source, as_of, quality, metric, value, unit, citation, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                evidence_rows,
+            )
+            self._append_event(
+                conn,
+                "report_saved",
+                {"report_id": rid, "question": data.get("question"), "evidence": len(evidence_rows)},
+                source,
+            )
+        return rid
+
+    # ---------- 写入：行情证据 ----------
+    def save_quote(self, symbol: str, evidence: Any, *, source: str | None = None) -> int:
+        symbol = str(symbol or "").strip().upper()
+        if not symbol:
+            raise ValueError("symbol 不能为空")
+        items = list(evidence or [])
+        inserted = 0
+        with self._transaction() as conn:
+            for item in items:
+                if not (hasattr(item, "to_dict") or isinstance(item, dict)):
+                    continue
+                data = _as_dict(item)
+                metric = str(data.get("metric") or "").strip()
+                if not metric:
+                    continue  # 无指标的证据不进入行情表
+                obs_source = str(data.get("source") or source or "未标注来源")
+                value = _float(data.get("value"))
+                as_of = data.get("as_of")
+                quality = str(data.get("quality") or "unverified")
+                statement = str(data.get("statement") or "")
+                qid = _hash("quote", symbol, metric, str(value), obs_source, str(as_of), statement)
+                cur = conn.execute(
+                    """INSERT OR IGNORE INTO quotes
+                    (id, symbol, metric, value, unit, source, as_of, quality, statement, recorded_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        qid, symbol, metric, value, data.get("unit"), obs_source,
+                        as_of, quality, statement, _now(),
+                    ),
+                )
+                inserted += cur.rowcount
+            if inserted:
+                self._append_event(
+                    conn, "quote_saved",
+                    {"symbol": symbol, "observations": inserted},
+                    source or "quote_provider",
+                )
+        return inserted
+
+    def save_kline(
+        self,
+        symbol: str,
+        bars: Any,
+        *,
+        source: str,
+        quality: str = "secondary",
+        as_of: str | None = None,
+    ) -> int:
+        symbol = str(symbol or "").strip().upper()
+        if not symbol:
+            raise ValueError("symbol 不能为空")
+        src = str(source or "").strip() or "未标注来源"
+        if quality not in SOURCE_QUALITY:
+            raise ValueError(f"未知来源等级 {quality!r}")
+        rows: list[tuple[Any, ...]] = []
+        for bar in bars or []:
+            if not isinstance(bar, dict):
+                raise ValueError("每根 K 线必须是对象")
+            trade_date = str(bar.get("date") or "").strip()
+            if not trade_date:
+                raise ValueError("每根 K 线必须带 date")
+            rows.append(
+                (
+                    symbol, trade_date, src,
+                    _float(bar.get("open")), _float(bar.get("high")),
+                    _float(bar.get("low")), _float(bar.get("close")),
+                    _float(bar.get("volume")), _float(bar.get("amount")),
+                    as_of or trade_date, quality,
+                )
+            )
+        if not rows:
+            return 0
+        inserted = 0
+        with self._transaction() as conn:
+            for row in rows:
+                cur = conn.execute(
+                    """INSERT OR IGNORE INTO kline_bars
+                    (symbol, trade_date, source, open, high, low, close, volume, amount, as_of, quality)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    row,
+                )
+                inserted += cur.rowcount
+            if inserted:
+                self._append_event(
+                    conn, "kline_saved",
+                    {"symbol": symbol, "bars": inserted, "source": src, "quality": quality},
+                    src,
+                )
+        return inserted
+
+    # ---------- 写入：选股 ----------
+    def save_screener_run(self, outcome: Any, *, source: str = "openalpha.screener") -> str:
+        data = _as_dict(outcome)
+        payload = _json(data)
+        rid = _hash("screener_run", payload)
+        candidates = data.get("candidates") or []
+        with self._transaction() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO screener_runs
+                (id, horizon, as_of, universe_size, scored_count, selected_count, top_n, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    rid, str(data.get("horizon") or "unknown"), data.get("as_of"),
+                    data.get("universe_size"), data.get("scored_count"),
+                    data.get("selected_count"), data.get("top_n"), payload, _now(),
+                ),
+            )
+            for item in candidates:
+                if not isinstance(item, dict):
+                    continue
+                conn.execute(
+                    """INSERT OR REPLACE INTO screener_results
+                    (run_id, symbol, rank, score, status, confidence, selected, payload_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        rid, str(item.get("symbol") or ""), item.get("rank"),
+                        _float(item.get("score")), item.get("status"), item.get("confidence"),
+                        1 if item.get("selected") else 0, _json(item),
+                    ),
+                )
+            self._append_event(
+                conn, "screener_saved",
+                {"run_id": rid, "horizon": data.get("horizon"), "candidates": len(candidates)},
+                source,
+            )
+        return rid
+
+    # ---------- 写入：台账类 ----------
+    def save_alert(self, alert: Any, *, source: str = "openalpha.monitor") -> bool:
+        data = _as_dict(alert)
+        aid = str(data.get("id") or "").strip() or _hash("alert", _json(data))
+        with self._transaction() as conn:
+            cur = conn.execute(
+                """INSERT OR IGNORE INTO alerts
+                (id, rule_id, symbol, kind, level, message, value, threshold, triggered_at, source, as_of, quality)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    aid, data.get("rule_id"), data.get("symbol"), data.get("kind"),
+                    data.get("level"), data.get("message"), _float(data.get("value")),
+                    _float(data.get("threshold")), data.get("triggered_at"),
+                    data.get("source"), data.get("as_of"), data.get("quality"),
+                ),
+            )
+            inserted = cur.rowcount > 0
+            if inserted:
+                self._append_event(
+                    conn, "alert_saved",
+                    {"alert_id": aid, "symbol": data.get("symbol"), "kind": data.get("kind")},
+                    source,
+                )
+        return inserted
+
+    def save_alerts(self, alerts: Any, *, source: str = "openalpha.monitor") -> int:
+        return sum(1 for item in (alerts or []) if self.save_alert(item, source=source))
+
+    def save_order_event(self, payload: Any, *, source: str = "openalpha.broker") -> bool:
+        data = _as_dict(payload)
+        order = data.get("order") if isinstance(data.get("order"), dict) else {}
+        result = data.get("result") if isinstance(data.get("result"), dict) else {}
+        line = _json(data)
+        oid = _hash("order_event", line)
+        with self._transaction() as conn:
+            cur = conn.execute(
+                """INSERT OR IGNORE INTO order_events
+                (id, event, order_id, client_order_id, status, symbol, side, quantity, price, broker, recorded_at, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    oid,
+                    str(data.get("event") or "order_event"),
+                    data.get("order_id") or result.get("order_id"),
+                    data.get("client_order_id") or order.get("client_order_id") or result.get("client_order_id"),
+                    data.get("status") or result.get("status"),
+                    order.get("symbol"),
+                    order.get("side"),
+                    _float(order.get("quantity")),
+                    _float(order.get("price")),
+                    data.get("broker") or result.get("broker"),
+                    data.get("submitted_at") or result.get("submitted_at") or _now(),
+                    line,
+                ),
+            )
+            inserted = cur.rowcount > 0
+            if inserted:
+                self._append_event(
+                    conn, "order_event_saved",
+                    {"event": data.get("event"), "status": data.get("status") or result.get("status")},
+                    source,
+                )
+        return inserted
+
+    def save_feedback(self, item: Any, *, source: str = "openalpha.feedback") -> bool:
+        data = _as_dict(item)
+        fid = str(data.get("id") or "").strip() or _hash("feedback", _json(data))
+        with self._transaction() as conn:
+            existed = conn.execute("SELECT 1 FROM feedback WHERE id = ?", (fid,)).fetchone() is not None
+            conn.execute(
+                """INSERT OR REPLACE INTO feedback
+                (id, kind, status, reporter, target, content, created_at, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    fid, data.get("kind"), data.get("status"), data.get("reporter"),
+                    data.get("target"), data.get("content"), data.get("created_at"), _json(data),
+                ),
+            )
+            inserted = not existed
+            if inserted:
+                self._append_event(conn, "feedback_saved", {"feedback_id": fid}, source)
+        return inserted
+
+    def save_portfolio(self, item: Any, *, source: str = "openalpha.portfolio") -> bool:
+        data = _as_dict(item)
+        pid = str(data.get("id") or "").strip()
+        if not pid:
+            raise ValueError("组合必须带 id")
+        holdings = data.get("holdings") or []
+        with self._transaction() as conn:
+            existed = conn.execute("SELECT 1 FROM portfolios WHERE id = ?", (pid,)).fetchone() is not None
+            conn.execute(
+                """INSERT OR REPLACE INTO portfolios (id, name, cash, created_at, payload_json)
+                VALUES (?, ?, ?, ?, ?)""",
+                (pid, data.get("name"), _float(data.get("cash")), data.get("created_at"), _json(data)),
+            )
+            conn.execute("DELETE FROM holdings WHERE portfolio_id = ?", (pid,))
+            for holding in holdings:
+                if not isinstance(holding, dict):
+                    continue
+                conn.execute(
+                    "INSERT OR REPLACE INTO holdings (portfolio_id, ticker, quantity, cost) VALUES (?, ?, ?, ?)",
+                    (pid, str(holding.get("ticker") or ""), _float(holding.get("quantity")), _float(holding.get("cost"))),
+                )
+            inserted = not existed
+            if inserted:
+                self._append_event(conn, "portfolio_saved", {"portfolio_id": pid}, source)
+        return inserted
+
+    def delete_portfolio(self, portfolio_id: str) -> bool:
+        with self._transaction() as conn:
+            cur = conn.execute("DELETE FROM portfolios WHERE id = ?", (str(portfolio_id),))
+            if cur.rowcount:
+                self._append_event(conn, "portfolio_deleted", {"portfolio_id": str(portfolio_id)}, "openalpha.portfolio")
+        return cur.rowcount > 0
+
+    def save_config(self, name: str, payload: Any, *, source: str = "openalpha.config") -> bool:
+        key = str(name or "").strip()
+        if not key:
+            raise ValueError("配置名不能为空")
+        with self._transaction() as conn:
+            existed = conn.execute("SELECT 1 FROM configs WHERE name = ?", (key,)).fetchone() is not None
+            conn.execute(
+                "INSERT OR REPLACE INTO configs (name, payload_json, updated_at) VALUES (?, ?, ?)",
+                (key, _json(payload), _now()),
+            )
+            if not existed:
+                self._append_event(conn, "config_saved", {"config": key}, source)
+        return not existed
+
+    def record_health(self, snapshot: Any, *, source: str = "openalpha.health") -> int:
+        rows = [
+            (
+                str(item.get("name") or ""), item.get("kind"), item.get("status"),
+                item.get("detail"), _float(item.get("latency_ms")), item.get("calls"),
+                item.get("failures"), item.get("last_checked"), _now(),
+            )
+            for item in (snapshot or [])
+            if isinstance(item, dict)
+        ]
+        if not rows:
+            return 0
+        with self._transaction() as conn:
+            conn.executemany(
+                """INSERT INTO health_events
+                (name, kind, status, detail, latency_ms, calls, failures, checked_at, recorded_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                rows,
+            )
+            self._append_event(conn, "health_snapshot", {"entries": len(rows)}, source)
+        return len(rows)
+
+    # ---------- 既有台账导入（非破坏性、幂等） ----------
+    def import_legacy(
+        self,
+        root: str | Path | None = None,
+        *,
+        paths: dict[str, str | Path] | None = None,
+    ) -> dict[str, Any]:
+        """把既有 .openalpha JSON / JSONL 台账导入数据库；源文件只读、不删、不改。"""
+        base = Path(root or Path.cwd()).resolve()
+        overrides = {str(key): Path(value) for key, value in (paths or {}).items()}
+        sources: dict[str, Path] = {
+            name: overrides.get(name, base / ".openalpha" / filename)
+            for name, filename in LEGACY_FILES.items()
+        }
+        imported: dict[str, dict[str, int]] = {}
+        skipped: list[str] = []
+        gaps: list[str] = []
+
+        for name, path in sources.items():
+            if not path.is_file():
+                skipped.append(name)
+                gaps.append(f"{name}：{path.name} 不存在，跳过（不创建占位数据）")
+                continue
+            rows = 0
+            inserted = 0
+            try:
+                if path.suffix == ".jsonl":
+                    records: list[Any] = []
+                    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+                        if not line.strip():
+                            continue
+                        try:
+                            records.append(json.loads(line))
+                        except json.JSONDecodeError as exc:
+                            gaps.append(f"{name} 第 {number} 行损坏，已跳过：{exc}")
+                    for record in records:
+                        rows += 1
+                        try:
+                            if name == "alerts":
+                                inserted += int(self.save_alert(record, source=f"legacy:{path.name}"))
+                            elif name == "feedback":
+                                inserted += int(self.save_feedback(record, source=f"legacy:{path.name}"))
+                            else:
+                                inserted += int(self.save_order_event(record, source=f"legacy:{path.name}"))
+                        except (ValueError, TypeError) as exc:
+                            gaps.append(f"{name} 第 {rows} 条记录格式非法：{exc}")
+                else:
+                    payload = json.loads(path.read_text(encoding="utf-8"))
+                    if name == "portfolios" and isinstance(payload, dict):
+                        for key, value in payload.items():
+                            rows += 1
+                            try:
+                                record = dict(value) if isinstance(value, dict) else {}
+                                record.setdefault("id", str(key))
+                                inserted += int(self.save_portfolio(record, source=f"legacy:{path.name}"))
+                            except (ValueError, TypeError) as exc:
+                                gaps.append(f"{name} 记录 {key} 格式非法：{exc}")
+                    else:
+                        rows = 1
+                        inserted += int(self.save_config(name, payload, source=f"legacy:{path.name}"))
+            except (OSError, json.JSONDecodeError) as exc:
+                gaps.append(f"{name} 读取失败：{exc}")
+                skipped.append(name)
+                continue
+            imported[name] = {"rows": rows, "inserted": inserted}
+
+        self.record_event("legacy_import", {"imported": imported, "skipped": skipped, "gaps": gaps}, source="openalpha.database")
+        return {
+            "schema_version": "openalpha.database/import-v1",
+            "root": str(base),
+            "sources": {name: str(path) for name, path in sources.items()},
+            "imported": imported,
+            "skipped": skipped,
+            "gaps": gaps,
+            "idempotent": True,
+            "source_files_untouched": True,
+            "disclaimer": DB_DISCLAIMER,
+        }
+
+    # ---------- 查询与元数据 ----------
+    def query(
+        self,
+        sql: str,
+        params: Any = None,
+        *,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        """执行单条只读 SQL；写入、DDL、附加库、多语句一律拒绝。"""
+        statement = str(sql or "").strip().rstrip(";").strip()
+        if not statement:
+            raise ValueError("SQL 不能为空")
+        if ";" in statement:
+            raise ValueError("只允许执行单条只读语句")
+        head = re.match(r"^([A-Za-z]+)", statement)
+        keyword = head.group(1).upper() if head else ""
+        if keyword not in ("SELECT", "WITH", "EXPLAIN", "VALUES"):
+            raise ValueError(
+                f"只读查询仅允许 SELECT / WITH / EXPLAIN / VALUES，收到 {keyword!r}"
+            )
+        forbidden = re.search(
+            r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|ATTACH|DETACH|VACUUM|REINDEX|PRAGMA|TRIGGER)\b",
+            statement,
+            re.IGNORECASE,
+        )
+        if forbidden:
+            raise ValueError(f"只读查询禁止出现 {forbidden.group(1).upper()} 语句")
+        if params is None:
+            bind: Any = ()
+        elif isinstance(params, dict):
+            bind = params
+        elif isinstance(params, (list, tuple)):
+            bind = tuple(params)
+        else:
+            raise ValueError("params 必须是数组或对象")
+        cap = max(1, min(int(limit), MAX_QUERY_ROWS))
+
+        with self._lock:
+            conn = self._connect()
+            conn.execute("PRAGMA query_only = ON")
+
+            def authorizer(action: int, arg1: Any, arg2: Any, dbname: Any, trigger: Any) -> int:
+                if action in _READ_ACTIONS:
+                    if action == getattr(sqlite3, "SQLITE_FUNCTION", -1) and str(arg1 or "").lower() in _DENIED_FUNCTIONS:
+                        return sqlite3.SQLITE_DENY
+                    return sqlite3.SQLITE_OK
+                return sqlite3.SQLITE_DENY
+
+            conn.set_authorizer(authorizer)
+            try:
+                cursor = conn.execute(statement, bind)
+                columns = [col[0] for col in cursor.description] if cursor.description else []
+                raw = cursor.fetchmany(cap + 1)
+            except sqlite3.Error as exc:
+                # authorizer 拒绝与 SQL 执行错误统一收敛为输入错误，不泄露内部细节
+                raise ValueError(f"只读查询被拒绝或执行失败：{exc}") from exc
+            finally:
+                conn.set_authorizer(None)
+                conn.execute("PRAGMA query_only = OFF")
+
+        def cell(value: Any) -> Any:
+            if isinstance(value, (bytes, bytearray)):
+                return value.decode("utf-8", errors="replace")
+            return value
+
+        truncated = len(raw) > cap
+        rows = [
+            {column: cell(value) for column, value in zip(columns, row)}
+            for row in raw[:cap]
+        ]
+        return {
+            "schema_version": "openalpha.database/query-v1",
+            "columns": columns,
+            "rows": rows,
+            "row_count": len(rows),
+            "truncated": truncated,
+            "max_rows": cap,
+            "readonly": True,
+            "disclaimer": DB_DISCLAIMER,
+        }
+
+    def tables(self) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            items: list[dict[str, Any]] = []
+            for name in TABLE_ORDER:
+                columns = [
+                    {"name": row[1], "type": row[2], "pk": bool(row[5])}
+                    for row in conn.execute(f"PRAGMA table_info({name})")
+                ]
+                found = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (name,)
+                ).fetchone()
+                items.append(
+                    {
+                        "name": name,
+                        "label": TABLE_LABELS.get(name, name),
+                        "kind": "table",
+                        "columns": columns,
+                        "sql": found[0] if found else "",
+                    }
+                )
+            for name in VIEW_ORDER:
+                found = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='view' AND name=?", (name,)
+                ).fetchone()
+                items.append(
+                    {
+                        "name": name,
+                        "label": "只读视图：" + name,
+                        "kind": "view",
+                        "columns": [],
+                        "sql": found[0] if found else "",
+                    }
+                )
+        return items
+
+    def integrity_check(self) -> dict[str, Any]:
+        with self._lock:
+            rows = self._connect().execute("PRAGMA integrity_check").fetchall()
+        detail = "; ".join(str(row[0]) for row in rows) or "无返回"
+        return {"ok": detail == "ok", "detail": detail}
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            conn = self._connect()
+            counts = {
+                name: int(conn.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0])
+                for name in TABLE_ORDER
+            }
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        size = self.path.stat().st_size if self.path is not None and self.path.exists() else 0
+        return {
+            "schema_version": "openalpha.database/v1",
+            "path": self.display_path(),
+            "size_bytes": size,
+            "db_schema_version": version,
+            "sqlite_version": sqlite3.sqlite_version,
+            "tables": counts,
+            "total_rows": sum(counts.values()),
+            "table_count": len(TABLE_ORDER),
+            "view_count": len(VIEW_ORDER),
+            "integrity": self.integrity_check(),
+            "disclaimer": DB_DISCLAIMER,
+        }
+
+    def recent_events(self, limit: int = 30) -> list[dict[str, Any]]:
+        cap = max(1, min(int(limit), MAX_QUERY_ROWS))
+        with self._lock:
+            rows = self._connect().execute(
+                "SELECT * FROM event_log ORDER BY id DESC LIMIT ?", (cap,)
+            ).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["payload"] = json.loads(item.get("payload_json") or "{}")
+            except (json.JSONDecodeError, TypeError):
+                item["payload"] = {}
+            result.append(item)
+        return result
+
+    def export_json(self, path: str | Path) -> dict[str, Any]:
+        target = Path(path).expanduser()
+        if self.path is not None and target.resolve() == self.path.resolve():
+            raise ValueError("导出路径不能与数据库文件相同")
+        with self._lock:
+            conn = self._connect()
+            tables = {
+                name: [dict(row) for row in conn.execute(f"SELECT * FROM {name}")]
+                for name in TABLE_ORDER
+            }
+            views = {
+                name: [dict(row) for row in conn.execute(f"SELECT * FROM {name}")]
+                for name in VIEW_ORDER
+            }
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        payload = {
+            "schema_version": "openalpha.database/export-v1",
+            "exported_at": _now(),
+            "db_schema_version": version,
+            "tables": tables,
+            "views": views,
+            "disclaimer": DB_DISCLAIMER,
+        }
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
+        os.replace(tmp, target)
+        return {
+            "schema_version": "openalpha.database/export-v1",
+            "path": str(target),
+            "bytes": target.stat().st_size,
+            "tables": {name: len(rows) for name, rows in tables.items()},
+            "disclaimer": DB_DISCLAIMER,
+        }
+
+    def vacuum(self) -> dict[str, Any]:
+        with self._lock:
+            if self.path is None:
+                return {"vacuumed": False, "detail": "内存数据库无需 VACUUM", "size_bytes": 0}
+            conn = self._connect()
+            if conn.in_transaction:
+                conn.commit()
+            conn.execute("VACUUM")
+        return {
+            "vacuumed": True,
+            "size_bytes": self.path.stat().st_size if self.path.exists() else 0,
+        }
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+
+    def __enter__(self) -> "LocalDatabase":
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        self.close()
+
+
+def open_database(path: str | Path | None = None) -> LocalDatabase:
+    return LocalDatabase(path)
+
+
+__all__ = [
+    "DB_ENV",
+    "DEFAULT_DB_PATH",
+    "LEGACY_FILES",
+    "SCHEMA_VERSION",
+    "LocalDatabase",
+    "open_database",
+    "resolve_db_path",
+]

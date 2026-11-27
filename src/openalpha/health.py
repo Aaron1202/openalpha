@@ -46,6 +46,7 @@ class HealthTracker:
             ("monitor_engine", "tool"),
             ("broker_guard", "tool"),
             ("screener_engine", "tool"),
+            ("local_database", "tool"),
             ("cninfo_announcement", "provider"),
             ("eastmoney_quote", "provider"),
             ("eastmoney_kline", "provider"),
