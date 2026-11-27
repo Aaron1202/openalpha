@@ -429,6 +429,17 @@ class LocalDatabase:
                 conn.rollback()
                 raise
 
+    def _checkpoint_wal(self) -> None:
+        """尽量把 WAL 回并主库并截断；失败只忽略（只读库 / 并发读者）。"""
+        try:
+            with self._lock:
+                conn = self._connect()
+                if conn.in_transaction:
+                    conn.commit()
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
+
     def initialize(self) -> dict[str, Any]:
         """建表 / 幂等升级；返回结构版本与表数量。"""
         with self._lock:
@@ -723,6 +734,9 @@ class LocalDatabase:
                             inserted += flush(batch_conn)
                 with self._transaction() as batch_conn:
                     inserted += flush(batch_conn)
+                # 大表批量导入时把 WAL 回并主库，避免 WAL 涨到 GB 级拖慢查询；
+                # 必须放在事务外执行，事务内的 checkpoint 会因表锁失败。
+                self._checkpoint_wal()
             finally:
                 conn.execute(f"PRAGMA synchronous = {previous_sync}")
         if inserted:
