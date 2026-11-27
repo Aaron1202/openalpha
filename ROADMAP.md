@@ -149,4 +149,14 @@
 - 真实台账迁移演练：既有 `alerts.jsonl` 5 条、`broker_audit.jsonl` 66 条、`paper_orders.jsonl` 1 条、`monitor_rules.json` 1 份导入后共 150 行，完整性检查 `ok`；源文件字节未变化，重复导入新增 0 条。
 - 测试 221 → 252 项全通过；契约检查、JS 语法检查、CLI / HTTP 冒烟与无头浏览器页面自测通过。仍未做：真实券商适配器实现（需持牌 API 与合规授权）、真实基本面数据 provider、社区评测数据集、暗色主题与可拖拽布局。
 
+### 本机行情入库交付记录（2026-11-28，v0.14）
+
+- 新增 `LocalDatabase.import_kline_rows()`（纯标准库）：批量写入 `kline_bars`，逐行校验 OHLC 有限为正、`high >= low`、成交量非负；非法行只计入 `skipped` 并写 `gaps`，绝不补零。按 2 万行一批、单批事务提交，`(symbol, trade_date, source)` 主键 + `INSERT OR IGNORE` 保证重复导入幂等。
+- 新增 `LocalDatabase.import_kline_parquet()`：用 pyarrow 流式读取 parquet（长表或单只宽表），支持 `symbols` / `since` / `until` / `max_rows` 过滤；缺 pyarrow 时给出明确安装提示，核心库仍保持零第三方运行时依赖。另提供 `scan_kline_parquet()` 只读扫描行数、代码数、日期范围与列。
+- 新增 CLI `db import-kline`（`--dry-run` / `--file` / `--catalog` / `--data-root` / `--build` / `--symbols` / `--since` / `--until` / `--max-rows` / `--json`）与 `db normalize-kline`（`--dry-run` / `--json`）。
+- 代码口径统一：`kline_bars.symbol` 一律使用 `sh600519` / `sz000001` / `bj430047`，避免 `000001`（上证指数 vs 平安银行）歧义；`save_kline()` 同步规范化，`normalize_kline_symbols()` 用 `INSERT OR IGNORE` 合并历史裸 6 位代码后再删除旧行。
+- 新增只读视图 `v_kline_coverage`（每个标的的根数、首末日期、来源数），数据库结构版本 1 → 2。
+- 真实数据演练：扫描 `~/.openclaw/workspace/quant/data`（87 个 parquet，长表约 730 万行）并读取去重 catalog（488.7 万行 / 5478 个代码 / 2022-01-04 ~ 2026-11-27），全量导入 55 秒、新增 488.7 万行、跳过 0 行；重复导入新增 0 行；VACUUM 后库 1.43 GB，完整性 `ok`。同时把 1510 行历史裸 6 位代码合并为带前缀形式（5 个代码，去重 260 行）。
+- 测试新增 `tests/test_kline_import.py` 15 项（5 项 parquet 用例在缺 pyarrow 时自动跳过）：覆盖规范化、幂等、非法行缺口、覆盖视图、代码迁移、parquet 过滤与 CLI。系统 python 267 项通过（5 skip），`.venv` 全量 276 项通过。
+
 > 想认领其中一项？直接在对应 issue 评论"认领"，或开一个 PR 草案。

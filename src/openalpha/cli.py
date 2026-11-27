@@ -308,7 +308,7 @@ def _db_import_kline(db: database.LocalDatabase, args: argparse.Namespace) -> in
         f"代码 {result['symbols']} 个 · 日期 {result['first_date']} ~ {result['last_date']} · "
         f"来源等级 {result['quality']}"
     )
-    stats = db.stats()
+    stats = db.stats(check_integrity="quick")
     print(
         f"数据库 kline_bars 现有 {stats['tables']['kline_bars']} 行 · "
         f"完整性 {stats['integrity']['detail']}"
@@ -338,7 +338,7 @@ def _run_db(args: argparse.Namespace) -> int:
             )
             return 0
         if command == "status":
-            stats = db.stats()
+            stats = db.stats(check_integrity="quick")
             if args.json:
                 print(json.dumps(stats, ensure_ascii=False, indent=2))
             else:

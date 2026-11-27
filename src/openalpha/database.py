@@ -1313,13 +1313,46 @@ class LocalDatabase:
                 )
         return items
 
-    def integrity_check(self) -> dict[str, Any]:
-        with self._lock:
-            rows = self._connect().execute("PRAGMA integrity_check").fetchall()
-        detail = "; ".join(str(row[0]) for row in rows) or "无返回"
-        return {"ok": detail == "ok", "detail": detail}
+    def integrity_check(self, *, full: bool = True) -> dict[str, Any]:
+        """运行完整性检查并把结果缓存到 ``meta``，供状态接口快速读取。
 
-    def stats(self) -> dict[str, Any]:
+        大库（数百万行）上 ``integrity_check`` 需要数秒到十几秒，因此默认的
+        ``stats()`` 只读缓存；只有显式调用本方法（或 ``db check``）才全库扫描。
+        """
+        pragma = "integrity_check" if full else "quick_check"
+        with self._lock:
+            rows = self._connect().execute(f"PRAGMA {pragma}").fetchall()
+        detail = "; ".join(str(row[0]) for row in rows) or "无返回"
+        result = {
+            "ok": detail == "ok",
+            "detail": detail,
+            "pragma": pragma,
+            "checked_at": _now(),
+        }
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('integrity', ?)",
+                (_json(result),),
+            )
+        return result
+
+    def cached_integrity(self) -> dict[str, Any]:
+        """读取上一次完整性检查结果；从未检查时返回 ``ok=None``。"""
+        with self._lock:
+            row = self._connect().execute(
+                "SELECT value FROM meta WHERE key = 'integrity'"
+            ).fetchone()
+        if row is not None:
+            try:
+                data = json.loads(str(row[0]))
+            except (json.JSONDecodeError, TypeError):
+                data = None
+            if isinstance(data, dict) and "ok" in data:
+                return data
+        return {"ok": None, "detail": "尚未检查（运行 db check）", "checked_at": None}
+
+    def stats(self, *, check_integrity: bool | str = False) -> dict[str, Any]:
+        """库概览；``check_integrity`` 为 False 时只读缓存，避免热路径全库扫描。"""
         with self._lock:
             conn = self._connect()
             counts = {
@@ -1327,6 +1360,12 @@ class LocalDatabase:
                 for name in TABLE_ORDER
             }
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if check_integrity is True or check_integrity == "full":
+            integrity = self.integrity_check(full=True)
+        elif check_integrity == "quick":
+            integrity = self.integrity_check(full=False)
+        else:
+            integrity = self.cached_integrity()
         size = self.path.stat().st_size if self.path is not None and self.path.exists() else 0
         return {
             "schema_version": "openalpha.database/v1",
@@ -1338,7 +1377,7 @@ class LocalDatabase:
             "total_rows": sum(counts.values()),
             "table_count": len(TABLE_ORDER),
             "view_count": len(VIEW_ORDER),
-            "integrity": self.integrity_check(),
+            "integrity": integrity,
             "disclaimer": DB_DISCLAIMER,
         }
 

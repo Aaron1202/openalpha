@@ -416,7 +416,7 @@ class DatabaseMaintenanceTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_stats_tables_and_integrity(self) -> None:
-        stats = self.db.stats()
+        stats = self.db.stats(check_integrity="quick")
         self.assertEqual(stats["schema_version"], "openalpha.database/v1")
         self.assertEqual(stats["table_count"], 15)
         self.assertEqual(stats["view_count"], 4)

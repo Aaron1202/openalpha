@@ -666,6 +666,12 @@ function renderDbStatus(data) {
   }
   var stats = data.tables || {};
   var labels = data.table_labels || {};
+  var integrity = data.integrity || {};
+  var integrityLabel = integrity.ok === true ? 'ok' : (integrity.ok === false ? '异常' : '未检查');
+  var integrityClass = integrity.ok === true ? 'up' : (integrity.ok === false ? 'down' : '');
+  var integrityDetail = integrity.checked_at
+    ? '最近检查 ' + esc(integrity.checked_at)
+    : '点击「完整性检查」全库扫描';
   var html = '<div class="grid cards">' +
     '<div class="metric-card"><div class="metric-label">数据库文件</div>' +
     '<div class="metric-value db-path">' + esc(data.path) + '</div>' +
@@ -675,8 +681,8 @@ function renderDbStatus(data) {
     '<div class="metric-card"><div class="metric-label">总行数</div><div class="metric-value">' + esc(data.total_rows) +
     '</div><div class="metric-detail">本机已产生的数据</div></div>' +
     '<div class="metric-card"><div class="metric-label">完整性</div><div class="metric-value ' +
-    ((data.integrity || {}).ok ? 'up' : 'down') + '">' + ((data.integrity || {}).ok ? 'ok' : '异常') +
-    '</div><div class="metric-detail">PRAGMA integrity_check</div></div></div>';
+    integrityClass + '">' + integrityLabel + '</div><div class="metric-detail">' + integrityDetail +
+    '</div></div></div>';
   html += '<table><thead><tr><th>表</th><th>用途</th><th>行数</th></tr></thead><tbody>';
   Object.keys(stats).forEach(function (name) {
     html += '<tr><td>' + esc(name) + '</td><td>' + esc(labels[name] || '—') + '</td><td>' + esc(stats[name]) + '</td></tr>';
