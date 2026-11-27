@@ -788,6 +788,89 @@ async function dbAction(path, label) {
   } catch (err) { showError('db-action-result', err); }
 }
 
+function renderUpdateReport(report) {
+  if (!report) { setHTML('db-update-result', '<div class="notice">任务已结束但没有返回报告</div>'); return; }
+  var db = report.database || {};
+  var imp = report.import || {};
+  var html = '<div class="card"><h2>行情更新结果</h2>';
+  html += '<div class="grid cards">' +
+    '<div class="metric-card"><div class="metric-label">抓取标的</div><div class="metric-value">' +
+    fmt(report.symbols_ok, 0) + '</div><div class="metric-detail">请求 ' + fmt(report.symbols_requested, 0) +
+    ' · 失败/空 ' + fmt(report.symbols_failed, 0) + '</div></div>' +
+    '<div class="metric-card"><div class="metric-label">文件最新交易日</div><div class="metric-value">' +
+    esc(report.last_date || '—') + '</div><div class="metric-detail">' + fmt(report.rows_written, 0) + ' 行 · 用时 ' +
+    fmt(report.elapsed_seconds, 1) + 's</div></div>' +
+    '<div class="metric-card"><div class="metric-label">入库新增</div><div class="metric-value ' +
+    ((db.new_rows || 0) > 0 ? 'up' : '') + '">' + fmt(db.new_rows, 0) +
+    '</div><div class="metric-detail">写入/覆盖 ' + fmt(imp.rows_written, 0) + ' 行</div></div>' +
+    '<div class="metric-card"><div class="metric-label">库内最新交易日</div><div class="metric-value">' +
+    esc(db.latest_after || '—') + '</div><div class="metric-detail">更新前 ' + esc(db.latest_before || '缺失') +
+    '</div></div></div>';
+  html += '<table><thead><tr><th>环节</th><th>结果</th></tr></thead><tbody>' +
+    '<tr><td>行情源</td><td>' + esc(report.source) + '（' + esc(report.quality) + '）</td></tr>' +
+    '<tr><td>live 文件</td><td>' + esc(report.live_file) + ' · ' + fmt(report.symbols_in_file, 0) + ' 只 · ' +
+    esc(report.first_date) + ' ~ ' + esc(report.last_date) + '</td></tr>' +
+    (report.catalog ? '<tr><td>catalog</td><td>' + fmt(report.catalog.rows, 0) + ' 行 · ' +
+      fmt(report.catalog.symbols, 0) + ' 只 · ' + esc(report.catalog.first_date) + ' ~ ' +
+      esc(report.catalog.last_date) + '</td></tr>' : '') +
+    '<tr><td>数据库日 K</td><td>' + fmt(db.kline_rows_before, 0) + ' → ' + fmt(db.kline_rows_after, 0) +
+    ' 行（' + (db.full ? '全量' : '回退 ' + esc(db.window_days) + ' 天窗口') + '）</td></tr>' +
+    '<tr><td>amount 口径</td><td>' + (report.amount === 'source' ? '源接口自带（未估算）' :
+      (report.amount === 'estimated' ? '估算值（量 × 100 × 均价）' : '未写入（源接口不含成交额）')) + '</td></tr>' +
+    '</tbody></table>';
+  html += listBlock('取数失败（前 10 条）', (report.failed || []).slice(0, 10));
+  html += listBlock('数据缺口', report.gaps);
+  html += '<p class="disclaimer-text">' + esc(report.disclaimer || '') + '</p></div>';
+  setHTML('db-update-result', html);
+}
+
+async function dbUpdateKline() {
+  if (window.__updateBusy) { toast('行情更新正在进行'); return; }
+  window.__updateBusy = true;
+  setHTML('db-update-result', loadingHTML('正在更新行情：抓取日 K → 重建 catalog → 入库（可能需要几分钟）…'));
+  var timer = null, polling = false;
+  try {
+    var start = await api('/api/db/update-kline', { method: 'POST', body: JSON.stringify({}) });
+    if (!start.started) {
+      window.__updateBusy = false;
+      setHTML('db-update-result', '<div class="notice">' + esc(start.hint || '已有更新任务在运行') + '</div>');
+      return;
+    }
+    timer = setInterval(async function () {
+      if (polling) return;
+      polling = true;
+      try {
+        var job = await api('/api/db/update-kline');
+        if (job.status === 'running') {
+          var p = job.progress || {};
+          setHTML('db-update-result', '<div class="notice">更新中：' + fmt(p.done, 0) + ' / ' + fmt(p.total, 0) +
+            ' 只 · 成功 ' + fmt(p.ok, 0) + ' · 失败/空 ' + fmt(p.failed, 0) + '</div>');
+          return;
+        }
+        clearInterval(timer);
+        window.__updateBusy = false;
+        if (job.status === 'failed') {
+          setHTML('db-update-result', '<div class="notice down">更新失败：' + esc(job.error || '未知错误') + '</div>');
+          toast('行情更新失败');
+          return;
+        }
+        renderUpdateReport(job.report);
+        toast('行情更新完成');
+        await loadDbStatus();
+        await loadDbEvents();
+      } catch (err) {
+        clearInterval(timer);
+        window.__updateBusy = false;
+        showError('db-update-result', err);
+      } finally { polling = false; }
+    }, 1500);
+  } catch (err) {
+    window.__updateBusy = false;
+    if (timer) clearInterval(timer);
+    showError('db-update-result', err);
+  }
+}
+
 async function loadOverview() {
   try {
     var data = await api('/api/overview');
@@ -1149,6 +1232,7 @@ function bindEvents() {
     await loadDbStatus();
     await loadDbEvents();
   });
+  $('db-update-kline').addEventListener('click', dbUpdateKline);
   $('db-import').addEventListener('click', function () { dbAction('/api/db/import', '导入既有本地台账'); });
   $('db-snapshot').addEventListener('click', function () { dbAction('/api/db/snapshot-health', '归档健康快照'); });
   $('db-export').addEventListener('click', function () { dbAction('/api/db/export', '导出全库 JSON'); });

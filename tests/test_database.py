@@ -594,7 +594,7 @@ class CliDatabaseTests(unittest.TestCase):
         self.assertIn("已就绪", text)
         code, text = self._run("status")
         self.assertEqual(code, 0)
-        self.assertIn("结构版本 2", text)
+        self.assertIn(f"结构版本 {SCHEMA_VERSION}", text)
         code, text = self._run("tables")
         self.assertIn("event_log", text)
         output = io.StringIO()

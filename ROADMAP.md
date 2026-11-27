@@ -159,4 +159,14 @@
 - 真实数据演练：扫描 `~/.openclaw/workspace/quant/data`（87 个 parquet，长表约 730 万行）并读取去重 catalog（488.7 万行 / 5478 个代码 / 2022-01-04 ~ 2026-11-27），全量导入 55 秒、新增 488.7 万行、跳过 0 行；重复导入新增 0 行；VACUUM 后库 1.43 GB，完整性 `ok`。同时把 1510 行历史裸 6 位代码合并为带前缀形式（5 个代码，去重 260 行）。
 - 测试新增 `tests/test_kline_import.py` 15 项（5 项 parquet 用例在缺 pyarrow 时自动跳过）：覆盖规范化、幂等、非法行缺口、覆盖视图、代码迁移、parquet 过滤与 CLI。系统 python 267 项通过（5 skip），`.venv` 全量 276 项通过。
 
+### 行情增量更新交付记录（2026-11-28，v0.15）
+
+- 新增 `src/openalpha/market_data.py`：把原先只在 `scripts/update_local_data.py` 里的更新逻辑收进包内，成为 CLI / Web / 脚本共用的单一实现。链路为「抓最新日 K → 合并进 `full_kline_live.parquet` → 重建去重 catalog → 增量写入 SQLite」。
+- 双行情源：默认东方财富前复权日 K（`fqt=1`，自带真实成交额），腾讯 `qfqday` 作备用源。实盘发现腾讯在连续抓取约 4000 只后对 IP 返回 `HTTP 501`，因此默认主源切到东方财富；两源同一交易日收盘价一致（`sh600519` 2026-11-27 均为 1472.36），可交叉校验。
+- 红线落到代码：只更新本机行情库里**已存在**的标的，不扩池；抓取失败 / 返回空 / OHLC 非法只记 `gaps`，不回退旧价、不补零；写盘先落 `.parquet.tmp` 再原子替换，整轮全失败时原文件字节不变。腾讯源没有成交额，默认留空并在缺口里说明，需要粗筛时显式 `--estimate-amount`（结果标 `amount=estimated`）；东财源自带成交额，会忽略估算开关。
+- 覆盖写入：`import_kline_rows()` / `import_kline_parquet()` 新增 `replace` 参数（`INSERT OR REPLACE`），用于前复权在除权除息后重算历史价；默认仍为 `INSERT OR IGNORE` 保持幂等。`sync_database()` 默认回退 30 天窗口覆盖，`--full` 全量重导，并报告「库内行数 before → after、新增行数、最新交易日 before → after」。
+- 入口：CLI `openalpha market-update`（`--source` / `--days` / `--workers` / `--refresh` / `--estimate-amount` / `--window-days` / `--full` / `--no-db` / `--dry-run` / `--json`）；Web `POST|GET /api/db/update-kline` 走后台线程 + 进度轮询，数据库页签新增「更新行情」按钮；`scripts/update_local_data.py` 改为兼容入口。
+- 性能修复：`stats()` 的完整性检查改为读缓存 / `quick_check`，1.43 GB 库上状态接口从 8.4s 降到 0.04s（完整 `db check` 仍做全表扫描）。
+- 真实演练：全市场 5473 只标的更新，东财源成功率高；失败集中在被限流的源上并原样记入 `failed`。新增 20 项 `tests/test_market_data.py`（解析、代码规范化、注入 fetcher 的合并/失败/原子写、覆盖写入、Web 后台任务与 CLI dry-run）。
+
 > 想认领其中一项？直接在对应 issue 评论"认领"，或开一个 PR 草案。

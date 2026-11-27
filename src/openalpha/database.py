@@ -33,7 +33,7 @@ from typing import Any, Iterator
 
 from .models import DISCLAIMER, SOURCE_QUALITY
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 DB_ENV = "OPENALPHA_DB_FILE"
 DEFAULT_DB_PATH = Path(".openalpha") / "openalpha.db"
 MAX_QUERY_ROWS = 500
@@ -239,7 +239,8 @@ VIEW_DDL: dict[str, str] = {
         FROM screener_runs GROUP BY horizon""",
     "v_kline_coverage": """CREATE VIEW IF NOT EXISTS v_kline_coverage AS
         SELECT symbol,
-               COUNT(*) AS bars,
+               COUNT(DISTINCT trade_date) AS bars,
+               COUNT(*) AS rows_total,
                MIN(trade_date) AS first_date,
                MAX(trade_date) AS last_date,
                COUNT(DISTINCT source) AS sources
@@ -459,6 +460,10 @@ class LocalDatabase:
                 raise ValueError(
                     f"数据库结构版本 {current} 高于当前程序支持的 {SCHEMA_VERSION}，请升级 OpenAlpha"
                 )
+            if current < SCHEMA_VERSION:
+                # 视图是纯派生结构，重建无数据损失；用于修正聚合口径（如多源同日去重）
+                for view in VIEW_ORDER:
+                    conn.execute(f"DROP VIEW IF EXISTS {view}")
             conn.executescript(SCHEMA_SQL)
             if current < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -660,13 +665,15 @@ class LocalDatabase:
         source: str = LOCAL_KLINE_SOURCE,
         quality: str = "secondary",
         batch_size: int = 20000,
+        replace: bool = False,
     ) -> dict[str, Any]:
         """把任意可迭代的日 K 字典批量写入 ``kline_bars``；幂等、可验证、不补造。
 
         每行接受 ``symbol``/``code`` 与 ``date``/``trade_date``；价格与成交量必须是
         有限数、OHLC 为正且 ``high >= low``，非法行只计入 ``skipped``，绝不用占位值
-        补齐。同一 ``(symbol, trade_date, source)`` 重复写入会被忽略，因此重复导入
-        不会产生重复行。
+        补齐。同一 ``(symbol, trade_date, source)`` 重复写入默认被忽略，因此重复导入
+        不会产生重复行；``replace=True`` 时改为覆盖同主键行，用于前复权价格重算后
+        修正窗口内的历史值（此时 ``rows_written`` 含被覆盖的行）。
         """
         src = str(source or "").strip() or LOCAL_KLINE_SOURCE
         if quality not in SOURCE_QUALITY:
@@ -674,19 +681,20 @@ class LocalDatabase:
         if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
             raise ValueError("batch_size 必须是正整数")
 
-        read = skipped = inserted = 0
+        read = skipped = written = 0
         symbols: set[str] = set()
         first_date: str | None = None
         last_date: str | None = None
         gaps: list[str] = []
         buffer: list[tuple[Any, ...]] = []
+        verb = "INSERT OR REPLACE" if replace else "INSERT OR IGNORE"
 
         def flush(conn: sqlite3.Connection) -> int:
             if not buffer:
                 return 0
             before = conn.total_changes
             conn.executemany(
-                """INSERT OR IGNORE INTO kline_bars
+                f"""{verb} INTO kline_bars
                 (symbol, trade_date, source, open, high, low, close, volume, amount, as_of, quality)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 buffer,
@@ -741,20 +749,21 @@ class LocalDatabase:
                         last_date = trade_date
                     if len(buffer) >= batch_size:
                         with self._transaction() as batch_conn:
-                            inserted += flush(batch_conn)
+                            written += flush(batch_conn)
                 with self._transaction() as batch_conn:
-                    inserted += flush(batch_conn)
+                    written += flush(batch_conn)
                 # 大表批量导入时把 WAL 回并主库，避免 WAL 涨到 GB 级拖慢查询；
                 # 必须放在事务外执行，事务内的 checkpoint 会因表锁失败。
                 self._checkpoint_wal()
             finally:
                 conn.execute(f"PRAGMA synchronous = {previous_sync}")
-        if inserted:
+        if written:
             self.record_event(
                 "kline_import",
                 {
                     "source": src,
-                    "inserted": inserted,
+                    "inserted": written,
+                    "replace": bool(replace),
                     "symbols": len(symbols),
                     "first": first_date,
                     "last": last_date,
@@ -765,10 +774,12 @@ class LocalDatabase:
             "schema_version": "openalpha.database/kline-import-v1",
             "source": src,
             "quality": quality,
+            "replace": bool(replace),
             "rows_read": read,
-            "rows_inserted": inserted,
+            "rows_inserted": written,
+            "rows_written": written,
             "rows_skipped": skipped,
-            "rows_duplicate": max(read - inserted - skipped, 0),
+            "rows_duplicate": max(read - written - skipped, 0),
             "symbols": len(symbols),
             "first_date": first_date,
             "last_date": last_date,
@@ -788,11 +799,13 @@ class LocalDatabase:
         max_rows: int | None = None,
         batch_size: int = 20000,
         default_symbol: str | None = None,
+        replace: bool = False,
     ) -> dict[str, Any]:
         """从 parquet 日 K（长表或单只宽表）流式导入；需要 pyarrow。
 
         只做「读取 + 校验 + 入库」，不修改源文件；``symbols`` / ``since`` /
         ``until`` / ``max_rows`` 用于限定范围，过滤掉的观测不会进入数据库。
+        ``replace=True`` 覆盖同源同日行，用于前复权价格重算后的修正。
         """
         try:
             import pyarrow.parquet as pq
@@ -861,9 +874,15 @@ class LocalDatabase:
                     }
 
         result = self.import_kline_rows(
-            stream(), source=source, quality=quality, batch_size=batch_size
+            stream(),
+            source=source,
+            quality=quality,
+            batch_size=batch_size,
+            replace=replace,
         )
         result["path"] = str(target)
+        result["since"] = since_date
+        result["until"] = until_date
         if result.get("inserted", 0) >= BULK_IMPORT_HINT_ROWS:
             try:
                 result["db_bytes"] = Path(self.path).stat().st_size

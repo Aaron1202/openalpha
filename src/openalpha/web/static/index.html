@@ -420,14 +420,16 @@
           <div class="card">
             <h2>维护操作</h2>
             <div class="db-actions">
+              <button type="button" id="db-update-kline" class="primary">更新行情（东方财富前复权日 K）</button>
               <button type="button" id="db-import">导入既有本地台账</button>
               <button type="button" id="db-snapshot">归档健康快照</button>
               <button type="button" id="db-export">导出全库 JSON</button>
               <button type="button" id="db-check">完整性检查</button>
               <button type="button" id="db-vacuum">整理空间（VACUUM）</button>
             </div>
+            <div id="db-update-result" class="result"></div>
             <div id="db-action-result" class="result"></div>
-            <p class="hint">导入使用内容哈希主键，重复执行幂等；导出路径限制在项目 <code>.openalpha/</code> 目录内；SQL 查询为只读，写入、DDL、附加数据库与多语句一律拒绝。</p>
+            <p class="hint">「更新行情」按 <code>抓最新日 K → full_kline_live.parquet → catalog → SQLite</code> 链路更新：只覆盖本机已有标的，不扩池；默认东方财富前复权日 K（含真实成交额），腾讯作备用源；第三方行情固定标注 <code>secondary</code>；取数失败只记缺口，不回退旧价。导入使用内容哈希主键，重复执行幂等；导出路径限制在项目 <code>.openalpha/</code> 目录内；SQL 查询为只读，写入、DDL、附加数据库与多语句一律拒绝。</p>
           </div>
 
           <div class="card">

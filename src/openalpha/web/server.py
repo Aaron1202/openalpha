@@ -10,6 +10,7 @@ import argparse
 import json
 import mimetypes
 import os
+import threading
 import time
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .. import __version__, broker, database, monitor, screener, trading
+from .. import __version__, broker, database, market_data, monitor, screener, trading
 from ..agent import ResearchAgent, create_default_registry
 from ..database import LocalDatabase
 from ..feedback import Feedback, FeedbackStore, render_issue, sync_issue
@@ -85,6 +86,105 @@ class WebApp:
         self.rules_path = Path(
             os.getenv("OPENALPHA_MONITOR_RULES", str(self.root / ".openalpha" / "monitor_rules.json"))
         )
+        # 行情更新是长任务（抓数千只标的），放到后台线程并轮询进度
+        self.market_job: dict[str, Any] = {"status": "idle"}
+        self.market_lock = threading.Lock()
+
+    # ---------- 行情更新任务 ----------
+    def _market_job_snapshot(self) -> dict[str, Any]:
+        with self.market_lock:
+            return json.loads(json.dumps(self.market_job, ensure_ascii=False, default=str))
+
+    def _market_update_status(self) -> dict[str, Any]:
+        job = self._market_job_snapshot()
+        job["enabled"] = self.db is not None
+        return job
+
+    def _market_update_start(self, payload: dict[str, Any]) -> dict[str, Any]:
+        db = self._require_db()
+        db_file = getattr(db, "path", None)
+        if db_file is None:
+            raise ValueError("数据库使用内存模式，无法在后台更新；请先落盘到 .openalpha/openalpha.db")
+        with self.market_lock:
+            if self.market_job.get("status") == "running":
+                return {
+                    "started": False,
+                    "job": json.loads(json.dumps(self.market_job, ensure_ascii=False, default=str)),
+                    "hint": "上一次行情更新仍在运行",
+                }
+            days = int(payload.get("days") or market_data.DEFAULT_DAYS)
+            workers = int(payload.get("workers") or market_data.DEFAULT_WORKERS)
+            window_days = int(payload.get("window_days") or market_data.DEFAULT_WINDOW_DAYS)
+            source = str(payload.get("source") or market_data.DEFAULT_SOURCE).strip().lower()
+            if source not in market_data.SOURCES:
+                raise ValueError(
+                    f"未知行情源 {source!r}；可选：{', '.join(sorted(market_data.SOURCES))}"
+                )
+            self.market_job = {
+                "status": "running",
+                "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "progress": {"done": 0, "total": 0, "ok": 0, "failed": 0},
+                "params": {
+                    "days": days,
+                    "workers": workers,
+                    "window_days": window_days,
+                    "source": source,
+                    "refresh": bool(payload.get("refresh")),
+                    "full": bool(payload.get("full")),
+                    "estimate_amount": bool(payload.get("estimate_amount")),
+                },
+                "report": None,
+                "error": None,
+            }
+
+        def progress(done: int, total: int, ok: int, failed: int) -> None:
+            with self.market_lock:
+                self.market_job["progress"] = {
+                    "done": done, "total": total, "ok": ok, "failed": failed,
+                }
+
+        def run() -> None:
+            worker: LocalDatabase | None = None
+            try:
+                worker = LocalDatabase(str(db_file))
+                report = market_data.sync_database(
+                    worker,
+                    self.local_data_root,
+                    project_root=self.root,
+                    days=days,
+                    workers=workers,
+                    refresh=bool(payload.get("refresh")),
+                    source=source,
+                    progress=progress,
+                    estimate_amount=bool(payload.get("estimate_amount")),
+                    full=bool(payload.get("full")),
+                    window_days=window_days,
+                )
+                with self.market_lock:
+                    self.market_job.update(
+                        status="done",
+                        finished_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                        report=report,
+                    )
+                self.health.mark_used(
+                    "local_database", detail=f"行情更新：新增 {report['database']['new_rows']} 行"
+                )
+            except Exception as exc:
+                with self.market_lock:
+                    self.market_job.update(
+                        status="failed",
+                        finished_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
+                self.health.record(
+                    "local_database", ok=False, detail=f"行情更新失败：{exc}", kind="tool"
+                )
+            finally:
+                if worker is not None:
+                    worker.close()
+
+        threading.Thread(target=run, name="openalpha-market-update", daemon=True).start()
+        return {"started": True, "job": self._market_job_snapshot()}
 
     # ---------- 通用工具 ----------
     @staticmethod
@@ -271,6 +371,10 @@ class WebApp:
                 return 200, self._db_snapshot_health()
             if route == "/api/db/vacuum" and method == "POST":
                 return 200, self._db_vacuum()
+            if route == "/api/db/update-kline" and method == "POST":
+                return 202, self._market_update_start(self._body(body))
+            if route == "/api/db/update-kline" and method == "GET":
+                return 200, self._market_update_status()
             if route == "/api/skills" and method == "GET":
                 return 200, {"items": sorted(self._skill_names())}
             if route == "/api/research" and method == "POST":

@@ -186,6 +186,34 @@ def build_parser() -> argparse.ArgumentParser:
     data.add_argument("--probe", help="试读指定代码，如 600519")
     data.add_argument("--json", action="store_true", help="输出 JSON")
 
+    # 行情更新：腾讯前复权日 K -> 本机 parquet -> catalog -> SQLite
+    update = sub.add_parser(
+        "market-update",
+        help="更新行情数据：拉最新日 K、重建 catalog 并增量入库",
+    )
+    update.add_argument("--data-root", help="本地行情库根目录，默认 OPENALPHA_LOCAL_DATA 或 ~/.openclaw/workspace/quant/data")
+    update.add_argument("--root", default=str(Path.cwd()), help="项目根目录（catalog 位置），默认当前目录")
+    update.add_argument("--db", help="数据库路径，默认 .openalpha/openalpha.db")
+    update.add_argument("--days", type=int, default=500, help="每只标的抓取的交易日数，默认 500")
+    update.add_argument("--workers", type=int, default=8, help="并发抓取线程数，默认 8")
+    update.add_argument(
+        "--source",
+        choices=["eastmoney", "tencent"],
+        default="eastmoney",
+        help="行情源：eastmoney（默认，含真实成交额）/ tencent（备用，无成交额）",
+    )
+    update.add_argument("--refresh", action="store_true", help="忽略现有 live 文件，按 --days 整段重写")
+    update.add_argument(
+        "--estimate-amount",
+        action="store_true",
+        help="用 量(手)×100×均价 估算成交额；默认留空并写入缺口（不编造）",
+    )
+    update.add_argument("--no-db", action="store_true", help="只更新 parquet 与 catalog，不写数据库")
+    update.add_argument("--full", action="store_true", help="全量重导数据库（默认只覆盖近端窗口）")
+    update.add_argument("--window-days", type=int, default=30, help="增量入库时回退覆盖的自然日窗口，默认 30")
+    update.add_argument("--dry-run", action="store_true", help="只报告待更新标的与本地最新日期，不联网")
+    update.add_argument("--json", action="store_true", help="输出 JSON")
+
     # 本地数据库：标准库 SQLite，统一归档与只读查询
     db_parent = argparse.ArgumentParser(add_help=False)
     db_parent.add_argument(
@@ -318,6 +346,123 @@ def _db_import_kline(db: database.LocalDatabase, args: argparse.Namespace) -> in
         for gap in result["gaps"][:5]:
             print("  - " + gap)
     print(f"来源标注：{result['source']}")
+    return 0
+
+
+def _run_market_update(args: argparse.Namespace) -> int:
+    """更新行情数据：抓最新日 K -> 重建 catalog -> 增量入库。"""
+    from . import market_data
+
+    try:
+        root = Path(args.root).resolve()
+        data_root = market_data.local_data_root(args.data_root)
+        if args.dry_run:
+            symbols = market_data.existing_symbols(data_root)
+            report: dict[str, Any] = {
+                "schema_version": "openalpha.market-update/v1",
+                "dry_run": True,
+                "data_root": str(data_root),
+                "symbols": len(symbols),
+                "catalog_latest": market_data.latest_local_date(root),
+                "db_kline_rows": None,
+                "db_latest": None,
+            }
+            if not args.no_db:
+                db = database.LocalDatabase(args.db)
+                try:
+                    row = db.query(
+                        "SELECT COUNT(*) AS n, MAX(trade_date) AS d FROM kline_bars"
+                    )["rows"][0]
+                    report["db_kline_rows"] = row["n"]
+                    report["db_latest"] = row["d"]
+                finally:
+                    db.close()
+            if args.json:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            else:
+                print(f"本机行情库：{data_root}")
+                print(f"待更新标的 {report['symbols']} 只（只覆盖已有标的，不扩池）")
+                print(f"catalog 最新交易日：{report['catalog_latest'] or '缺失'}")
+                if not args.no_db:
+                    print(
+                        f"数据库日 K：{report['db_kline_rows']} 行 · "
+                        f"最新 {report['db_latest'] or '缺失'}"
+                    )
+                print("dry-run：未联网、未写入任何文件")
+            return 0
+
+        db = None
+        if not args.no_db:
+            db = database.LocalDatabase(args.db)
+
+        def progress(done: int, total: int, ok: int, failed: int) -> None:
+            print(f"  进度 {done}/{total} · 成功 {ok} · 失败 {failed}", flush=True)
+
+        try:
+            report = market_data.sync_database(
+                db,
+                data_root,
+                project_root=root,
+                days=args.days,
+                workers=args.workers,
+                refresh=args.refresh,
+                source=args.source,
+                progress=progress,
+                estimate_amount=args.estimate_amount,
+                full=args.full,
+                window_days=args.window_days,
+                import_to_db=not args.no_db,
+            )
+        finally:
+            if db is not None:
+                db.close()
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"更新失败：{exc}")
+        return 2
+
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
+
+    print(f"行情源：{report['source']}（{report['quality']}）")
+    print(f"本机行情库：{report['live_file']}")
+    print(
+        f"抓取 {report['symbols_requested']} 只 · 成功 {report['symbols_ok']} · "
+        f"失败/空 {report['symbols_failed']} · 用时 {report['elapsed_seconds']}s"
+    )
+    print(
+        f"live 文件：{report['rows_written']:,} 行 · {report['symbols_in_file']} 只 · "
+        f"{report['first_date']} ~ {report['last_date']}"
+    )
+    catalog = report.get("catalog") or {}
+    if catalog:
+        print(
+            f"catalog 已重建：{catalog.get('rows', 0):,} 行 · {catalog.get('symbols', 0)} 只 · "
+            f"{catalog.get('first_date')} ~ {catalog.get('last_date')}"
+        )
+    imported = report.get("import")
+    if imported:
+        print(
+            f"入库读取 {imported['rows_read']:,} 行 · 写入/覆盖 {imported.get('rows_written', 0):,} 行 · "
+            f"跳过 {imported['rows_skipped']}"
+        )
+    auto = report.get("database")
+    if auto:
+        window = "全量" if auto["full"] else f"回退 {auto['window_days']} 天"
+        print(
+            f"数据库日 K：{auto['kline_rows_before']:,} → {auto['kline_rows_after']:,} 行"
+            f"（新增 {auto['new_rows']:,}）· 最新 {auto['latest_before'] or '缺失'} → "
+            f"{auto['latest_after'] or '缺失'} · {window}"
+        )
+    if report.get("failed"):
+        print(f"取数失败（前 10 条，共 {report['symbols_failed']} 只）：")
+        for item in report["failed"][:10]:
+            print("  - " + item)
+    if report.get("gaps"):
+        print("数据缺口：")
+        for gap in report["gaps"][:6]:
+            print("  - " + gap)
+    print("提示：第三方前复权行情固定标注 secondary，用于交易前请核实交易所原文。")
     return 0
 
 
@@ -455,6 +600,9 @@ def _run_db(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    if args.command == "market-update":
+        return _run_market_update(args)
 
     if args.command == "db":
         return _run_db(args)

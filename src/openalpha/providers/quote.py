@@ -36,8 +36,12 @@ _EXTRA_FIELDS = {
 }
 
 
-def secid_for(ticker: str) -> str:
-    """把 A 股代码映射到东方财富 secid；其他市场当前未覆盖。"""
+def secid_for(ticker: str, market: str | None = None) -> str:
+    """把 A 股 / 指数代码映射到东方财富 secid；其他市场当前未覆盖。
+
+    ``market`` 显式给出 ``sh`` / ``sz`` / ``bj`` 时以它为准，用于消解裸代码歧义
+    （``000001`` 在沪市是上证指数、在深市是平安银行）。
+    """
     code = str(ticker or "").strip().upper()
     for suffix in (".SH", ".SS", ".SZ", ".BJ"):
         if code.endswith(suffix):
@@ -46,9 +50,12 @@ def secid_for(ticker: str) -> str:
     code = code.strip()
     if len(code) != 6 or not code.isdigit():
         raise DataUnavailable(f"行情数据源当前仅覆盖 6 位 A 股代码，无法识别 {ticker!r}")
+    key = str(market or "").strip().lower()
+    if key in ("sh", "sz", "bj"):
+        return f"1.{code}" if key == "sh" else f"0.{code}"
     if code.startswith(("60", "68", "9")):
         return f"1.{code}"
-    if code.startswith(("00", "30", "20")):
+    if code.startswith(("00", "30", "20", "39")):
         return f"0.{code}"
     if code.startswith(("43", "83", "87", "88")):
         return f"0.{code}"
@@ -64,8 +71,8 @@ class _EastmoneyBase:
         self.timeout = timeout
 
     @staticmethod
-    def secid(ticker: str) -> str:
-        return secid_for(ticker)
+    def secid(ticker: str, market: str | None = None) -> str:
+        return secid_for(ticker, market)
 
     @staticmethod
     def _number(data: dict[str, Any], key: str) -> float | None:
@@ -200,12 +207,14 @@ class EastmoneyKlineProvider(_EastmoneyBase):
     quality = "secondary"
     endpoint = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 
-    def fetch_series(self, ticker: str, limit: int = 120) -> list[dict[str, Any]]:
+    def fetch_series(
+        self, ticker: str, limit: int = 120, market: str | None = None
+    ) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 10 <= limit <= 500:
             raise ValueError("limit 必须是 10 到 500 之间的整数")
         params = urllib.parse.urlencode(
             {
-                "secid": self.secid(ticker),
+                "secid": self.secid(ticker, market),
                 "klt": "101",
                 "fqt": "1",
                 "fields1": "f1,f2,f3,f4,f5,f6",
