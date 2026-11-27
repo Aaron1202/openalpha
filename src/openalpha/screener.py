@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import inspect
 import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
@@ -743,8 +744,12 @@ def collect(
     quote_provider: Any = None,
     kline_limit: int = 250,
     fundamentals: dict[str, Any] | None = None,
+    as_of: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], list[dict[str, Any]]]:
-    """逐只从 provider 取真实日 K（可选快照），失败只写缺口，绝不编造价格。"""
+    """逐只从 provider 取真实日 K（可选快照），失败只写缺口，绝不编造价格。
+
+    as_of 给定时，支持时点截断的 provider（如本地行情库）只回放到该日，避免未来函数。
+    """
     if kline_provider is None:
         raise ValueError("collect 需要显式注入 kline_provider")
     if isinstance(kline_limit, bool) or not isinstance(kline_limit, int) or not 10 <= kline_limit <= 500:
@@ -762,9 +767,16 @@ def collect(
     candidates: list[dict[str, Any]] = []
     gaps: list[str] = []
     quote_used = False
+    fetch = kline_provider.fetch_series
+    wants_as_of = as_of is not None
+    if wants_as_of:
+        try:
+            inspect.signature(fetch).parameters["as_of"]
+        except (TypeError, ValueError, KeyError):
+            wants_as_of = False  # provider 不支持时点截断，就按原样取最新序列
     for code in codes:
         try:
-            bars = kline_provider.fetch_series(code, limit=kline_limit)
+            bars = fetch(code, limit=kline_limit, as_of=as_of) if wants_as_of else fetch(code, limit=kline_limit)
         except Exception as exc:  # 网络/字段异常收敛为数据缺口，不中断其他标的
             gaps.append(f"{code}：日 K 取数失败，已跳过（{exc}）")
             continue

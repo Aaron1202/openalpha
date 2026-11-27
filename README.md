@@ -168,6 +168,34 @@ Web 工作台提供「三周期选股」页签，可切换周期查看因子口�
 
 这些规则**不预测行情、不替使用者做方向判断**：价位、权重、评分、冲击幅度均由调用方显式提供；方法论默认值（如试错仓 10–20%）只作为纪律模板。交易计划类结果固定附加交易场景专属风险提示，报告层仍保留通用免责声明。Web 工作台提供“交易员工作台”页签和 `/api/trading/capabilities`、`/api/trading/run` 接口。
 
+### 本地行情库（离线 parquet）
+
+本机已经积累的全市场日 K parquet 可以直接接进来，选股 / 监控不用联网：
+
+```bash
+# 体检：目录、收录标的数、最新交易日；--probe 试读单只
+python3 -m openalpha.cli data --probe 600519
+
+# 建 catalog：把 data/ 下十几个长表合并去重成一份按代码切片的索引（一次约 30s，单只取数十毫秒）
+python3 -m openalpha.cli data --build
+
+# 用本地库跑三周期选股，并用 as_of 做时点截断（避免未来函数）
+python3 -m openalpha.cli screen --symbols 600519,000858,601318 --horizon short \
+  --source local --as-of 2026-06-30 --kline-limit 130
+
+# 增量更新到最新交易日后再重建 catalog（腾讯 qfq 前复权，只更新已收录标的）
+python3 scripts/update_local_data.py
+
+# 工作台启用本地库：选股页签数据源切到「本机 parquet 行情库」
+python3 -m openalpha.web.server --port 8765 --local-data
+```
+
+- **默认目录**：`$OPENALPHA_LOCAL_DATA`，未设置时为 `~/.openclaw/workspace/quant/data`；catalog 落在 `<root>/.openalpha/local_catalog.parquet`（已 gitignore）。
+- **来源等级**：本地 parquet 统一标 `secondary`（第三方整理、需核实原文），provider 名 `local_quant_parquet`；每个观测值仍带 source / as_of / quality。
+- **不造数**：未收录的代码、空序列、非法价格只写数据缺口；`--as-of` 之后的行不会进入因子计算。
+- **catalog 过期检查**：源文件比 catalog 新时自动退回逐文件读取并提示 `stale_catalog`，重建即恢复。
+- **依赖**：本地库路径需要 `pyarrow`（可选依赖，未安装时报明确缺口，不影响纯离线演示）。
+
 ### 本地数据库
 
 `openalpha.database` 用标准库 `sqlite3` 把散落的本地台账统一成一个可查询、可归档、可导出的单一文件，零第三方运行时依赖：

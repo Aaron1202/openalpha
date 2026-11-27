@@ -55,6 +55,7 @@ class WebApp:
         use_live_price: bool = False,
         db: LocalDatabase | None = None,
         db_path: str | Path | None = None,
+        local_data_root: str | Path | None = None,
     ) -> None:
         self.root = Path(root or Path.cwd()).resolve()
         if db is not None:
@@ -66,6 +67,8 @@ class WebApp:
         self.health = HealthTracker()
         self.quote_provider = quote_provider or EastmoneyQuoteProvider()
         self.kline_provider = kline_provider or EastmoneyKlineProvider()
+        # 本地行情库（parquet catalog）：offline 模式或显式开启时用于选股/监控的日 K
+        self.local_data_root = local_data_root
         self.feedback_store = feedback_store or FeedbackStore()
         self.portfolio_store = portfolio_store or PortfolioStore()
         self.alert_store = alert_store or monitor.AlertStore()
@@ -536,14 +539,35 @@ class WebApp:
         if fundamentals is not None and not isinstance(fundamentals, dict):
             raise ValueError("fundamentals 必须是以代码为键的 JSON 对象")
 
+        source = str(payload.get("source") or "eastmoney").strip().lower()
+        if source not in {"eastmoney", "local"}:
+            raise ValueError("source 只能是 eastmoney 或 local")
+        as_of = payload.get("as_of")
+        if as_of is not None and not str(as_of).strip():
+            as_of = None
+
         started = time.perf_counter()
-        candidates, gaps, sources = screener.collect(
-            payload.get("symbols"),
-            kline_provider=self.kline_provider,
-            quote_provider=self.quote_provider if use_quote else None,
-            kline_limit=kline_limit,
-            fundamentals=fundamentals,
-        )
+        if source == "local":
+            from ..providers.local import LocalKlineProvider
+
+            provider = LocalKlineProvider(self.local_data_root)
+            candidates, gaps, sources = screener.collect(
+                payload.get("symbols"),
+                kline_provider=provider,
+                quote_provider=None,  # 离线库只有日 K，不混实时快照
+                kline_limit=kline_limit,
+                fundamentals=fundamentals,
+                as_of=str(as_of) if as_of else None,
+            )
+        else:
+            candidates, gaps, sources = screener.collect(
+                payload.get("symbols"),
+                kline_provider=self.kline_provider,
+                quote_provider=self.quote_provider if use_quote else None,
+                kline_limit=kline_limit,
+                fundamentals=fundamentals,
+                as_of=str(as_of) if as_of else None,
+            )
         outcome = screener.run_screen(
             horizon, candidates, top_n=limit, data_sources=sources
         )
@@ -1073,6 +1097,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="禁用本地 SQLite 数据库（默认在 <root>/.openalpha/openalpha.db 启用）",
     )
+    parser.add_argument(
+        "--local-data",
+        nargs="?",
+        const="__default__",
+        help="启用本机 quant parquet 行情库（可省略路径，默认自动探测），供选股/监控离线取日 K",
+    )
     args = parser.parse_args(argv)
 
     db_path = None
@@ -1083,6 +1113,7 @@ def main(argv: list[str] | None = None) -> int:
         allow_paper_submit=args.allow_paper_submit,
         use_live_price=args.live_price,
         db_path=db_path,
+        local_data_root=None if args.local_data in (None, "__default__") else args.local_data,
     )
     handler = type("BoundWorkbenchHandler", (WorkbenchHandler,), {"app": app})
     server = ThreadingHTTPServer((args.host, args.port), handler)

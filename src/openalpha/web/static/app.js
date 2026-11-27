@@ -977,9 +977,13 @@ function bindEvents() {
         limit: Number($('screener-limit').value || 5),
         kline_limit: Number($('screener-kline-limit').value || 250),
         use_quote: $('screener-use-quote').checked,
+        source: $('screener-source') ? $('screener-source').value : 'eastmoney',
+        as_of: $('screener-as-of') && $('screener-as-of').value.trim() ? $('screener-as-of').value.trim() : null,
         fundamentals: $('screener-fundamentals').value.trim() || null
       };
-      setHTML('screener-result', loadingHTML('正在从真实行情源取日 K 并按周期规则评分…'));
+      setHTML('screener-result', loadingHTML(payload.source === 'local'
+        ? '正在从本机 parquet 行情库取日 K 并按周期规则评分…'
+        : '正在从真实行情源取日 K 并按周期规则评分…'));
       var data = await api('/api/screener/run', { method: 'POST', body: JSON.stringify(payload) });
       renderScreener(data);
       toast('选股完成 · ' + data.scored_count + ' 只有效评分');
