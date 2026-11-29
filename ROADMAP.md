@@ -199,4 +199,15 @@
 - 真实演练：短线池 20 只（数据时点 2026-11-27）跑 120 根日 K 回测约 1.2 秒，成交 64 笔 / 平仓 28 次；选股 20 只全部有效评分，3 只入选观察。
 - 测试新增 `tests/test_pool.py` 10 项（最新池选择、去重、缺口报错、显式路径与上限、坏结构、CLI/Web 默认化），全量 331 项通过。
 
+### 本地交易复盘闭环交付记录（2026-11-29，v0.16.3）
+
+- 新增 `src/openalpha/journal.py`：从 JSONL 台账与 SQLite `order_events` 归一成交，按 FIFO 重建持仓与已平仓交易，成本与持有天数按数量加权。
+- 超卖不臆造空头：卖出超过持仓时只配对可覆盖部分，超出写入 `gaps`；`dry_run` / `rejected` / `submitted` 不计入账本。
+- 复盘统计：胜率、盈亏比、单笔期望、最大连续亏损、平均持有、计划覆盖率、已实现回撤、按标的分布与处置效应；只统计已平仓，浮盈需显式接行情。
+- 持仓转监控：`rules_from_positions()` 按平均成本生成 `cost_take_profit` / `cost_stop_loss` / `trailing_stop` 规则，输出可直接给 `monitor --config`。
+- CLI 新增 `journal` / `review` / `watch`：`--ledger` 可重复、`--db` 合并 `order_events`、`--live-price` 算浮盈、`watch --out` 落配置。
+- Web 新增「交易复盘」页签与 `GET|POST /api/journal`、`POST /api/journal/rules`；页面展示持仓、已平仓表、复盘 KPI 与规则生成，支持复制规则 JSON。
+- 真实演练：合成台账验证 FIFO 加权成本（10.3333）、部分卖出、超卖缺口、`dry_run` 排除；`watch` 生成 4 条规则后被 `monitor --config` 直接接受。
+- 测试新增 `tests/test_journal.py` 13 项，全量 344 项通过。
+
 > 想认领其中一项？直接在对应 issue 评论"认领"，或开一个 PR 草案。

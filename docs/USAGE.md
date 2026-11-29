@@ -1,6 +1,6 @@
 # OpenAlpha 使用指导手册
 
-> 适用版本：**v0.16.2** · 语言：中文 · 定位：把「可追溯的证据链」落到日常投研与交易纪律里的本地工具
+> 适用版本：**v0.16.3** · 语言：中文 · 定位：把「可追溯的证据链」落到日常投研与交易纪律里的本地工具
 >
 > **本手册只讲怎么用，不构成任何投资建议。** 工具输出的是规则计算结果与数据缺口，不是买卖推荐；所有价位、权重、评分均由使用者显式提供。
 
@@ -12,7 +12,7 @@
 - [1. 安装与环境](#1-安装与环境)
 - [2. 五分钟跑通](#2-五分钟跑通)
 - [3. 先懂六个概念](#3-先懂六个概念)
-- [4. CLI 命令参考（16 个）](#4-cli-命令参考16-个)
+- [4. CLI 命令参考（19 个）](#4-cli-命令参考19-个)
 - [5. Web 工作台](#5-web-工作台)
 - [6. 数据体系：行情库、数据库与股票池](#6-数据体系行情库数据库与股票池)
 - [7. 三周期选股](#7-三周期选股)
@@ -33,14 +33,14 @@
 
 按你的目的选入口，不必从头读：
 
-| 你的目的 | 读这几节 | 大约耗时 |
-| --- | --- | --- |
-| 只想看看它长什么样 | §2 五分钟跑通 | 5 分钟 |
-| 日常用它做研究与复盘 | §3 概念 → §4 CLI → §13 工作流 | 40 分钟 |
-| 想用它做选股 + 回测 | §7 选股 → §8 回测 → §6 数据 | 30 分钟 |
-| 想跑监控与下单预演 | §9 监控 → §10 交易 | 25 分钟 |
-| 出错了要排查 | §14 排错手册 | 按需 |
-| 想给它加数据源或技能 | 先读 [PLUGIN_GUIDE.md](PLUGIN_GUIDE.md) | — |
+| 你的目的        | 读这几节                                   | 大约耗时  |
+| ----------- | -------------------------------------- | ----- |
+| 只想看看它长什么样   | §2 五分钟跑通                               | 5 分钟  |
+| 日常用它做研究与复盘  | §3 概念 → §4 CLI → §13 工作流               | 40 分钟 |
+| 想用它做选股 + 回测 | §7 选股 → §8 回测 → §6 数据                  | 30 分钟 |
+| 想跑监控与下单预演   | §9 监控 → §10 交易                         | 25 分钟 |
+| 出错了要排查      | §14 排错手册                               | 按需    |
+| 想给它加数据源或技能  | 先读 [PLUGIN\_GUIDE.md](PLUGIN_GUIDE.md) | —     |
 
 **一条贯穿全书的约定**：任何命令都可以加 `--json` 拿到机器可读结构；不加时输出给人看的摘要。本文示例默认在工作台根目录（含 `pyproject.toml` 的那一层）执行。
 
@@ -92,18 +92,18 @@ python3 -m pip install -e ".[local-data]"     # pyarrow + pandas
 
 以下变量均为**可选**；不设置时走各命令的默认路径。设置后可让多条命令共享同一份台账。
 
-| 变量 | 作用 | 对应的 CLI 默认 |
-| --- | --- | --- |
-| `OPENALPHA_ROOT` | 项目根目录，影响股票池 `out/pool` 与 catalog 定位 | `--root`（多数命令默认为当前目录） |
-| `OPENALPHA_LOCAL_DATA` | 本机 parquet 行情库根目录 | `--data-root`（默认 `~/.openclaw/workspace/quant/data`） |
-| `OPENALPHA_DB_FILE` | SQLite 数据库文件 | `--db`（默认 `<root>/.openalpha/openalpha.db`） |
-| `OPENALPHA_ALERT_FILE` | 告警台账 JSONL | `monitor/alert-list --alert-store` |
-| `OPENALPHA_SEEN_FILE` | 公告去重基线 JSON | `monitor --seen-store` |
-| `OPENALPHA_MONITOR_RULES` | 监控规则配置 JSON | `monitor --config` |
-| `OPENALPHA_FEEDBACK_FILE` | 反馈台账 JSONL | `feedback-* --store` |
-| `OPENALPHA_PORTFOLIO_FILE` | 本地组合台账 JSON | Web 组合存储 |
-| `OPENALPHA_PAPER_LEDGER` / `OPENALPHA_MANUAL_LEDGER` / `OPENALPHA_LIVE_LEDGER` | 纸面 / 人工 / 实盘订单台账 | `broker --ledger` |
-| `OPENALPHA_BROKER_AUDIT` | 风控审计链 JSONL | `broker --audit`、`broker-log --audit` |
+| 变量                                                                             | 作用                                  | 对应的 CLI 默认                                           |
+| ------------------------------------------------------------------------------ | ----------------------------------- | ---------------------------------------------------- |
+| `OPENALPHA_ROOT`                                                               | 项目根目录，影响股票池 `out/pool` 与 catalog 定位 | `--root`（多数命令默认为当前目录）                                |
+| `OPENALPHA_LOCAL_DATA`                                                         | 本机 parquet 行情库根目录                   | `--data-root`（默认 `~/.openclaw/workspace/quant/data`） |
+| `OPENALPHA_DB_FILE`                                                            | SQLite 数据库文件                        | `--db`（默认 `<root>/.openalpha/openalpha.db`）          |
+| `OPENALPHA_ALERT_FILE`                                                         | 告警台账 JSONL                          | `monitor/alert-list --alert-store`                   |
+| `OPENALPHA_SEEN_FILE`                                                          | 公告去重基线 JSON                         | `monitor --seen-store`                               |
+| `OPENALPHA_MONITOR_RULES`                                                      | 监控规则配置 JSON                         | `monitor --config`                                   |
+| `OPENALPHA_FEEDBACK_FILE`                                                      | 反馈台账 JSONL                          | `feedback-* --store`                                 |
+| `OPENALPHA_PORTFOLIO_FILE`                                                     | 本地组合台账 JSON                         | Web 组合存储                                             |
+| `OPENALPHA_PAPER_LEDGER` / `OPENALPHA_MANUAL_LEDGER` / `OPENALPHA_LIVE_LEDGER` | 纸面 / 人工 / 实盘订单台账                    | `broker --ledger`                                    |
+| `OPENALPHA_BROKER_AUDIT`                                                       | 风控审计链 JSONL                         | `broker --audit`、`broker-log --audit`                |
 
 查看当前是否生效：
 
@@ -166,32 +166,35 @@ PYTHONPATH=src python3 -m openalpha.cli screen \
 PYTHONPATH=src python3 -m openalpha.cli screen --horizon short --limit 3
 ```
 
+
+
 ---
 
 ## 3. 先懂六个概念
 
 这六个词决定了你**怎么给输入**、**怎么看输出**。不理解它们，后面每个命令都会觉得「为什么让我填这么多东西」。
 
-| 概念 | 是什么 | 对你的影响 |
-| --- | --- | --- |
-| **证据 Evidence** | 一条可核验的观测：`statement` + `value` + `source` + `as_of` + `quality` | 你提供的每个数字都要能说清「哪来的、什么时候的、几手来源」 |
-| **来源等级 quality** | 仅 `primary`（一手，如公告原文）/ `secondary`（第三方整理，需核实原文） | 不确定就标 `secondary`；标 `primary` 必须真有原文依据 |
-| **时点 as_of** | 数据对应的时点，支持 `YYYY-MM-DD` / `YYYY-MM` / `YYYYQn` / `YYYYHn` / `YYYY` / `A~B` 区间 | 不填时点，结论无法校验；格式非法可用 `--strict-as-of` 直接拦下 |
-| **数据缺口 gaps** | 拿不到的数据显式列出来，**绝不补零、不占位** | 看到 `gaps` 不是 bug，是它守住了「不编造」 |
-| **分歧 conflicts** | 同一指标同一时点的多个取值全部列出，不静默挑一个 | 多来源数据时主动暴露矛盾 |
-| **免责声明 disclaimer** | 每份报告固定附加；含买卖/仓位表述时额外审计标记 | 不可关闭，属设计约束 |
+| 概念                  | 是什么                                                                           | 对你的影响                                    |
+| ------------------- | ----------------------------------------------------------------------------- | ---------------------------------------- |
+| **证据 Evidence**     | 一条可核验的观测：`statement` + `value` + `source` + `as_of` + `quality`               | 你提供的每个数字都要能说清「哪来的、什么时候的、几手来源」            |
+| **来源等级 quality**    | 仅 `primary`（一手，如公告原文）/ `secondary`（第三方整理，需核实原文）                               | 不确定就标 `secondary`；标 `primary` 必须真有原文依据   |
+| **时点 as_of**        | 数据对应的时点，支持 `YYYY-MM-DD` / `YYYY-MM` / `YYYYQn` / `YYYYHn` / `YYYY` / `A~B` 区间 | 不填时点，结论无法校验；格式非法可用 `--strict-as-of` 直接拦下 |
+| **数据缺口 gaps**       | 拿不到的数据显式列出来，**绝不补零、不占位**                                                      | 看到 `gaps` 不是 bug，是它守住了「不编造」              |
+| **分歧 conflicts**    | 同一指标同一时点的多个取值全部列出，不静默挑一个                                                      | 多来源数据时主动暴露矛盾                             |
+| **免责声明 disclaimer** | 每份报告固定附加；含买卖/仓位表述时额外审计标记                                                      | 不可关闭，属设计约束                               |
 
 **一句话记住**：这个工具的价值不在于「算得快」，而在于**它拒绝替你编数字**。你给多少证据，它就只能推多远。
 
 ---
 
-## 4. CLI 命令参考（16 个）
+## 4. CLI 命令参考（19 个）
 
 命令总览：
 
 ```text
 research  feedback-add  feedback-list  issue-body  feedback-sync
 monitor   alert-list    broker         broker-log
+journal   review        watch
 screen    data          market-update  db
 backtest  risk          alert-plan
 ```
@@ -210,33 +213,33 @@ backtest  risk          alert-plan
 
 **关键参数**
 
-| 参数 | 说明 |
-| --- | --- |
-| `question`（必填） | 研究问题 |
-| `--numbers` | JSON 字典，见下方分段说明 |
-| `--as-of` | 数据时点，支持日期/月/季/半年/年/区间 |
-| `--fiscal-year-end` | 财年结束日 `MM-DD`，默认 `12-31` |
-| `--holidays` | 逗号分隔休市日，用于交易日校验 |
-| `--strict-as-of` | 时点格式非法直接报错退出 |
-| `--ticker` | 标的代码，如 `600519` |
-| `--provider` | 接入真实数据源，目前支持 `cninfo`（巨潮公告） |
-| `--report-type` | 仅取指定类型定期报告（配合 `--provider cninfo`） |
-| `--page-size` | 公告返回条数，默认 10 |
-| `--note-keywords` / `--notes-root` | 检索本地笔记，默认根 `data/notes` |
-| `--skills` | 内置技能：`all` / `none` / 逗号分隔（默认 `none`） |
-| `--json` | 输出机器可读 JSON |
+| 参数                                 | 说明                                    |
+| ---------------------------------- | ------------------------------------- |
+| `question`（必填）                     | 研究问题                                  |
+| `--numbers`                        | JSON 字典，见下方分段说明                       |
+| `--as-of`                          | 数据时点，支持日期/月/季/半年/年/区间                 |
+| `--fiscal-year-end`                | 财年结束日 `MM-DD`，默认 `12-31`              |
+| `--holidays`                       | 逗号分隔休市日，用于交易日校验                       |
+| `--strict-as-of`                   | 时点格式非法直接报错退出                          |
+| `--ticker`                         | 标的代码，如 `600519`                       |
+| `--provider`                       | 接入真实数据源，目前支持 `cninfo`（巨潮公告）           |
+| `--report-type`                    | 仅取指定类型定期报告（配合 `--provider cninfo`）    |
+| `--page-size`                      | 公告返回条数，默认 10                          |
+| `--note-keywords` / `--notes-root` | 检索本地笔记，默认根 `data/notes`               |
+| `--skills`                         | 内置技能：`all` / `none` / 逗号分隔（默认 `none`） |
+| `--json`                           | 输出机器可读 JSON                           |
 
 **`--numbers` 的分段**（按需给，缺的进 `gaps`）：
 
-| 段 | 用途 |
-| --- | --- |
-| `pe` | 估值：`{"price":10,"eps":0.5}` |
-| `dcf` | 现金流折现：`{"cashflows":[100,120],"discount_rate":0.1}` |
-| `financials` | 同比：`{"revenue":{"current":120,"previous":100}}` |
-| `backtest` | 过拟合审计：`{"in_sample":{"sharpe":2},"out_of_sample":{"sharpe":0.8}}` |
-| `quant` | 量化序列：`{"prices":[...]}` 或 `{"returns":[...]}` |
-| `trader` | 交易员规则：`{"capability":"position_size","config":{...}}` |
-| `screener` | 离线选股：`{"horizon":"short","top_n":5,"candidates":[...]}` |
+| 段            | 用途                                                                |
+| ------------ | ----------------------------------------------------------------- |
+| `pe`         | 估值：`{"price":10,"eps":0.5}`                                       |
+| `dcf`        | 现金流折现：`{"cashflows":[100,120],"discount_rate":0.1}`               |
+| `financials` | 同比：`{"revenue":{"current":120,"previous":100}}`                   |
+| `backtest`   | 过拟合审计：`{"in_sample":{"sharpe":2},"out_of_sample":{"sharpe":0.8}}` |
+| `quant`      | 量化序列：`{"prices":[...]}` 或 `{"returns":[...]}`                     |
+| `trader`     | 交易员规则：`{"capability":"position_size","config":{...}}`             |
+| `screener`   | 离线选股：`{"horizon":"short","top_n":5,"candidates":[...]}`           |
 
 **示例**
 
@@ -272,19 +275,19 @@ PYTHONPATH=src python3 -m openalpha.cli research "估值" \
 
 **关键参数**
 
-| 参数 | 说明 |
-| --- | --- |
-| `--symbols` | 候选代码，逗号分隔或 JSON 数组；**留空则读股票池** |
-| `--pool` | 显式指定池 JSON 路径 |
-| `--no-pool` | 禁用池默认，必须给 `--symbols` |
-| `--horizon` | `ultra_short` / `short` / `medium_long`，默认 `short` |
-| `--limit` | 输出前 N 名，默认 5 |
-| `--kline-limit` | 每只取多少根日 K（10–500），默认 250 |
-| `--source` | `eastmoney`（联网）/ `local`（本机 parquet，离线） |
-| `--as-of` | 时点截断，只用该日及之前的日 K |
-| `--no-quote` | 不取实时快照，仅用日 K |
-| `--fundamentals` | 基本面 JSON 文件（每项带 `value/source/as_of/quality`） |
-| `--json` | 完整排序、证据链与缺口 |
+| 参数               | 说明                                                 |
+| ---------------- | -------------------------------------------------- |
+| `--symbols`      | 候选代码，逗号分隔或 JSON 数组；**留空则读股票池**                     |
+| `--pool`         | 显式指定池 JSON 路径                                      |
+| `--no-pool`      | 禁用池默认，必须给 `--symbols`                              |
+| `--horizon`      | `ultra_short` / `short` / `medium_long`，默认 `short` |
+| `--limit`        | 输出前 N 名，默认 5                                       |
+| `--kline-limit`  | 每只取多少根日 K（10–500），默认 250                           |
+| `--source`       | `eastmoney`（联网）/ `local`（本机 parquet，离线）            |
+| `--as-of`        | 时点截断，只用该日及之前的日 K                                   |
+| `--no-quote`     | 不取实时快照，仅用日 K                                       |
+| `--fundamentals` | 基本面 JSON 文件（每项带 `value/source/as_of/quality`）      |
+| `--json`         | 完整排序、证据链与缺口                                        |
 
 **示例**
 
@@ -315,22 +318,22 @@ PYTHONPATH=src python3 -m openalpha.cli screen --pool out/pool/pool_short_202611
 
 **关键参数**
 
-| 参数 | 说明 |
-| --- | --- |
-| `--symbols` | 代码列表；**留空则读股票池** |
-| `--pool` / `--no-pool` | 同上 |
-| `--bars` | 日 K JSON 文件 `{代码: [bar,...]}`，给了就不读行情库 |
-| `--signals` | 外部信号文件 `{代码: [bool,...]}` |
-| `--strategy` | 信号来源，默认 `screener` |
-| `--horizon` | 默认 `short` |
-| `--threshold` | 选股评分阈值，默认 60 |
-| `--limit` | 每只取多少根日 K，默认 300 |
-| `--initial-cash` | 初始资金，默认 100000 |
-| `--max-position-pct` | 单标的上限百分比，默认 20 |
-| `--train-test` | 按比例切样本内外并输出审计结构 |
-| `--train-ratio` | 样本内比例，默认 0.7 |
-| `--trials` | 显式声明的策略试验次数，默认 1 |
-| `--data-root` | 本地行情根目录 |
+| 参数                     | 说明                                     |
+| ---------------------- | -------------------------------------- |
+| `--symbols`            | 代码列表；**留空则读股票池**                       |
+| `--pool` / `--no-pool` | 同上                                     |
+| `--bars`               | 日 K JSON 文件 `{代码: [bar,...]}`，给了就不读行情库 |
+| `--signals`            | 外部信号文件 `{代码: [bool,...]}`              |
+| `--strategy`           | 信号来源，默认 `screener`                     |
+| `--horizon`            | 默认 `short`                             |
+| `--threshold`          | 选股评分阈值，默认 60                           |
+| `--limit`              | 每只取多少根日 K，默认 300                       |
+| `--initial-cash`       | 初始资金，默认 100000                         |
+| `--max-position-pct`   | 单标的上限百分比，默认 20                         |
+| `--train-test`         | 按比例切样本内外并输出审计结构                        |
+| `--train-ratio`        | 样本内比例，默认 0.7                           |
+| `--trials`             | 显式声明的策略试验次数，默认 1                       |
+| `--data-root`          | 本地行情根目录                                |
 
 **示例**
 
@@ -357,12 +360,12 @@ PYTHONPATH=src python3 -m openalpha.cli backtest --bars bars.json --signals sign
 
 **关键参数**
 
-| 参数 | 说明 |
-| --- | --- |
+| 参数                | 说明                                                     |
+| ----------------- | ------------------------------------------------------ |
 | `--positions`（必填） | JSON 文件或字符串：`{"代码":{"weight_pct":30,"returns":[...]}}` |
-| `--benchmark` | 基准收益序列（等长） |
-| `--confidence` | VaR 置信度，默认 0.95 |
-| `--json` | 完整 JSON |
+| `--benchmark`     | 基准收益序列（等长）                                             |
+| `--confidence`    | VaR 置信度，默认 0.95                                        |
+| `--json`          | 完整 JSON                                                |
 
 **示例**
 
@@ -371,6 +374,7 @@ PYTHONPATH=src python3 -m openalpha.cli risk --positions positions.json --json
 PYTHONPATH=src python3 -m openalpha.cli risk \
   --positions '{"sh600519":{"weight_pct":60,"returns":[...至少20个...]}}' --confidence 0.99
 ```
+
 
 > **硬性约束（很容易踩）**：每个标的的 `returns` **至少 20 个观测**，否则直接报错 `至少需要 20 个收益观测`；多标的序列必须**等长**，工具不会补零对齐。权重 `weight_pct` 在 0–100 之间。
 >
@@ -590,6 +594,41 @@ PYTHONPATH=src python3 -m openalpha.cli alert-plan --alerts alerts.json --plans 
 
 ---
 
+### 4.14 `journal` / `review` / `watch` —— 本地交易账本与复盘
+
+**用途**：把券商台账里的成交重建成「持仓 → 已平仓盈亏 → 复盘统计 → 持仓监控规则」，补上「交易、监控、复盘」之间的断点。
+
+| 命令 | 用途 | 关键参数 |
+| --- | --- | --- |
+| `journal` | 查看当前持仓、已平仓交易与已实现盈亏 | `--ledger`（可重复）、`--db`、`--live-price`、`--json` |
+| `review` | 复盘统计：胜率、盈亏比、期望、连续亏损、处置效应 | 同上 |
+| `watch` | 从当前持仓生成止盈/止损/追踪止盈监控规则 | `--take-profit`（默认 8）、`--stop-loss`（默认 5）、`--trailing`、`--cooldown`（默认 30）、`--out` |
+
+**数据来源**：默认读 `.openalpha/broker_audit.jsonl`；`--ledger` 可叠加多个台账；`--db` 会额外合并 SQLite `order_events`。
+
+**配对规则**：FIFO（先买先卖），部分卖出按批次消耗，成本按数量加权；卖出超过持仓只配对可覆盖部分，超出部分写入 `gaps`，**不臆造空头**。`dry_run` / `rejected` / `submitted` 不计入账本。
+
+```bash
+# 查看账本（含持仓与最近平仓）
+PYTHONPATH=src python3 -m openalpha.cli journal
+
+# 接真实最新价算浮动盈亏
+PYTHONPATH=src python3 -m openalpha.cli journal --live-price
+
+# 复盘统计
+PYTHONPATH=src python3 -m openalpha.cli review --json
+
+# 从持仓生成监控规则，并写成 monitor 可直接吃的配置
+PYTHONPATH=src python3 -m openalpha.cli watch --take-profit 8 --stop-loss 5 --trailing 4 --out monitor.json
+PYTHONPATH=src python3 -m openalpha.cli monitor --config monitor.json --once
+```
+
+> **只统计已平仓**：`review` 的盈亏、胜率、盈亏比都基于已平仓交易；浮动盈亏必须显式 `--live-price` 或用 Web 勾选，取价失败只写缺口，不猜价。
+>
+> **阈值是纪律模板**：`watch` 生成的 8% / 5% 只是默认值，不是最优参数；成本价取自账本平均成本。
+
+---
+
 ## 5. Web 工作台
 
 ### 5.1 启动参数
@@ -614,7 +653,7 @@ PYTHONPATH=src python3 -m openalpha.web.server --port 8765 --local-data
 PYTHONPATH=src python3 -m openalpha.web.server --port 8765 --live-price --allow-paper-submit
 ```
 
-### 5.2 十二个页签
+### 5.2 十三个页签
 
 | 分组 | 页签 | 干什么 |
 | --- | --- | --- |
@@ -626,6 +665,7 @@ PYTHONPATH=src python3 -m openalpha.web.server --port 8765 --live-price --allow-
 | 交易与执行 | 交易员工作台 | 七项交易规则任选，输出检查项与缺口 |
 | | 监控告警 | 配置规则、单次扫描、查看告警 |
 | | 券商下单 | 计划登记、风控预演、纸面提交、审计链 |
+| | 交易复盘 | 持仓、已平仓盈亏、复盘指标、一键生成监控规则 |
 | | 进阶分析 | 回测、组合风险、告警编排 |
 | 系统与协作 | 数据源健康 | provider 最近调用状态、耗时、失败原因 |
 | | 反馈闭环 | 录反馈、生成 issue 正文、模拟同步 |
@@ -659,6 +699,8 @@ PYTHONPATH=src python3 -m openalpha.web.server --port 8765 --live-price --allow-
 | GET | `/api/screener/horizons` | 三周期口径与因子 |
 | POST | `/api/screener/run` | 运行选股（`symbols` 可省，默认池） |
 | POST | `/api/backtest` | 回测（`symbols` 可省，默认池） |
+| GET/POST | `/api/journal` | 交易账本：持仓、已平仓、复盘统计（GET 加 `?mark=1` 算浮盈） |
+| POST | `/api/journal/rules` | 从当前持仓生成止盈/止损/追踪止盈规则 |
 | POST | `/api/portfolio-risk` | 组合风险 |
 | POST | `/api/alert-plan` | 告警到计划 |
 
@@ -719,6 +761,7 @@ PYTHONPATH=src python3 -m openalpha.web.server --port 8765 --live-price --allow-
 | POST | `/api/db/vacuum` | 压缩 |
 | POST | `/api/db/snapshot-health` | 归档健康快照 |
 | POST/GET | `/api/db/update-kline` | 更新行情（后台线程 + 进度轮询） |
+
 
 **curl 示例**
 
@@ -1072,6 +1115,40 @@ PYTHONPATH=src python3 -m openalpha.cli backtest --train-test --train-ratio 0.7 
 - 取价证据（provider / 来源 / 时点 / 等级 / 原文）写入风控检查与审计链
 - **取价失败直接阻断**，不回退旧价
 
+### 10.5 交易账本：把交易、监控、复盘连成闭环
+
+三块能力原本是分开的：`broker` 记成交、`monitor` 盯行情、`trading.journal_review` 算复盘。`journal` 模块把中间缺失的「持仓与盈亏账本」补上：
+
+```text
+broker 成交 → order_events / broker_audit.jsonl
+                    ↓  FIFO 重建
+        journal：持仓 · 已平仓盈亏 · 复盘统计
+                    ↓  watch 生成规则
+        monitor：按持仓成本做止盈/止损/追踪止盈告警
+```
+
+| 环节 | 命令 / 接口 | 产出 |
+| --- | --- | --- |
+| 记录成交 | `broker --submit ...` | 台账 JSONL + 审计链 |
+| 重建账本 | `journal` / `GET /api/journal` | 持仓、已平仓、已实现盈亏 |
+| 复盘 | `review` / `GET /api/journal` | 胜率、盈亏比、期望、连续亏损、处置效应 |
+| 转监控 | `watch` / `POST /api/journal/rules` | 可直接 `monitor --config` 的规则 |
+
+**与「行情与组合」页签的区别**：
+
+- **组合（portfolio）**：手工维护持仓与现金，按需估值，适合「我实际持有什么」。
+- **账本（journal）**：从成交自动重建，适合「我这段时间交易做得怎么样」。两者不互相覆盖。
+
+**每日盘后建议顺序**：
+
+```bash
+PYTHONPATH=src python3 -m openalpha.cli journal              # 今天有没有新成交、持仓对不对
+PYTHONPATH=src python3 -m openalpha.cli review               # 纪律指标有没有恶化
+PYTHONPATH=src python3 -m openalpha.cli watch --out monitor.json   # 持仓变了就重生成监控规则
+```
+
+> 账本只认台账里真实记录过的成交。手工在券商 App 下的单，用 `broker --broker manual` 补录，才能进复盘；不补录就不会被统计，也不会被「假设」出来。
+
 ---
 
 ## 11. 组合风险
@@ -1085,6 +1162,7 @@ PYTHONPATH=src python3 -m openalpha.cli backtest --train-test --train-ratio 0.7 
   "sh601318": {"weight_pct": 30, "returns": [-0.01, 0.02, "...等长..."]}
 }
 ```
+
 
 ### 11.2 硬性约束
 
@@ -1203,6 +1281,23 @@ PYTHONPATH=src python3 -m openalpha.cli db query \
   "SELECT * FROM v_kline_coverage ORDER BY bars DESC LIMIT 20"
 ```
 
+### 13.6 盘后交易复盘
+
+```bash
+# 1) 看账本：持仓是否与券商一致
+PYTHONPATH=src python3 -m openalpha.cli journal
+
+# 2) 复盘纪律：胜率 / 盈亏比 / 期望 / 连续亏损 / 处置效应
+PYTHONPATH=src python3 -m openalpha.cli review
+
+# 3) 持仓变了，重生成监控规则并跑一次
+PYTHONPATH=src python3 -m openalpha.cli watch --out monitor.json
+PYTHONPATH=src python3 -m openalpha.cli monitor --config monitor.json --once
+
+# 4) 把复盘结论存档（JSON）
+PYTHONPATH=src python3 -m openalpha.cli review --json > reports/review-$(date +%F).json
+```
+
 ---
 
 ## 14. 排错手册
@@ -1221,6 +1316,9 @@ PYTHONPATH=src python3 -m openalpha.cli db query \
 | `端口 8765 已被占用` | 旧进程未退 | `lsof -nP -iTCP:8765 -sTCP:LISTEN` 找到 PID 后停止，或换 `--port 8766` |
 | 行情接口返回空/缺口 | 网络、限流或代码不在覆盖范围 | 看 `gaps`；确认 6 位 A 股代码；稍后重试；或切 `--kline-provider local` |
 | 网页端点提交被拒 | 启动未带 `--allow-paper-submit`，或未过风控 | 重启加该参数；并检查计划、止损、整手、偏离度 |
+| `journal` 显示 0 笔成交 | 台账路径不对，或只用过 `dry_run` | 确认 `--ledger` 指向实际台账；先用 `broker --submit` 记录一笔纸面成交 |
+| `journal` 里卖出「无对应持仓」 | 台账缺买入记录，或买入走了另一个台账文件 | 用多个 `--ledger` 合并，或用 `--db` 读 `order_events` |
+| `watch` 生成 0 条规则 | 当前没有持仓，或阈值都传了 0 | 先确认 `journal` 有持仓；阈值留默认值 |
 | `catalog stale` 提示 | 源 parquet 比 catalog 新 | `data --build` 重建 |
 | 推送/拉取 Git 报 `Empty reply` / `502` | 代理到 GitHub 隧道不稳（开发场景） | `git -c http.version=HTTP/1.1 -c http.postBuffer=524288000 push` 重试 |
 

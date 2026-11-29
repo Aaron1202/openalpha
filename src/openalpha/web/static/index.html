@@ -52,6 +52,9 @@
           <button class="tab" data-tab="broker" role="tab">
             <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h9m-3.5-3.5L16 12l-3.5 3.5"/></svg><span>券商下单</span>
           </button>
+          <button class="tab" data-tab="journal" role="tab">
+            <svg viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20.5H6z"/><path d="M15 3.5v4h4"/><path d="M9 12h6M9 16h4"/></svg><span>交易复盘</span>
+          </button>
           <button class="tab" data-tab="advanced" role="tab">
             <svg viewBox="0 0 24 24"><path d="M4 19V9m5 10V5m5 14v-7m5 7V8"/><path d="M2 21h20"/></svg><span>进阶分析</span>
           </button>
@@ -413,6 +416,30 @@
         </section>
 
         <!-- 进阶分析 -->
+        <section class="panel" id="tab-journal">
+          <div class="card">
+            <div class="section-head"><h2>本地交易账本</h2><span class="tag">成交 → 持仓 → 复盘</span></div>
+            <p class="hint">从券商台账（paper_fill / manual_order）按 FIFO 重建持仓与已实现盈亏。卖出超过持仓只配对可覆盖部分并记缺口；只统计已平仓交易，浮动盈亏需勾选实时行情。</p>
+            <form id="jn-form" class="form-grid">
+              <label>台账路径（可选，逗号分隔）<input id="jn-ledger" placeholder="默认 .openalpha/broker_audit.jsonl"></label>
+              <label class="check"><input type="checkbox" id="jn-mark"> 接真实行情计算浮动盈亏</label>
+              <label>止盈阈值（%）<input id="jn-take-profit" type="number" min="0" step="0.5" value="8"></label>
+              <label>止损阈值（%）<input id="jn-stop-loss" type="number" min="0" step="0.5" value="5"></label>
+              <label>追踪止盈（%，可选）<input id="jn-trailing" type="number" min="0" step="0.5" placeholder="留空不生成"></label>
+              <div class="wide actions">
+                <button type="submit" class="primary">刷新账本</button>
+                <button type="button" id="jn-rules">生成监控规则</button>
+              </div>
+            </form>
+            <div id="jn-result" class="result"></div>
+          </div>
+          <div class="card">
+            <div class="section-head"><h2>持仓监控规则</h2><span class="tag">可直接喂给 monitor</span></div>
+            <p class="hint">按当前持仓的平均成本生成止盈 / 止损 / 追踪止盈规则草案。阈值是纪律模板，不是最优参数；生成后可复制到监控告警页签或 <code>monitor --config</code> 使用。</p>
+            <div id="jn-rules-result" class="result"></div>
+          </div>
+        </section>
+
         <section class="panel" id="tab-advanced">
           <div class="card">
             <div class="section-head"><h2>策略回测</h2><span class="tag">事件驱动 · T+1</span></div>

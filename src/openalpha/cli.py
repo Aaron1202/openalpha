@@ -10,7 +10,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Sequence
 
-from . import broker, database, monitor, pool, screener
+from . import broker, database, journal, monitor, pool, screener
 from .agent import ResearchAgent, create_default_registry
 from .analysis import render_json, render_markdown
 from .calendar import CNTradingCalendar
@@ -140,6 +140,29 @@ def build_parser() -> argparse.ArgumentParser:
 
     log = sub.add_parser("broker-log", help="查看订单与风控审计")
     log.add_argument("--audit", help="风控审计路径（JSONL）")
+
+    ledger_help = "成交台账 JSONL，可重复；默认 .openalpha/broker_audit.jsonl"
+    jr = sub.add_parser("journal", help="本地交易账本：持仓、已平仓交易与已实现盈亏")
+    jr.add_argument("--ledger", action="append", help=ledger_help)
+    jr.add_argument("--db", help="从 SQLite order_events 补充成交")
+    jr.add_argument("--live-price", action="store_true", help="接东方财富最新价计算浮动盈亏")
+    jr.add_argument("--json", action="store_true", help="输出完整 JSON")
+
+    rv = sub.add_parser("review", help="交易复盘：胜率、盈亏比、期望、连续亏损与处置效应")
+    rv.add_argument("--ledger", action="append", help=ledger_help)
+    rv.add_argument("--db", help="从 SQLite order_events 补充成交")
+    rv.add_argument("--live-price", action="store_true", help="附带浮动盈亏")
+    rv.add_argument("--json", action="store_true", help="输出完整 JSON")
+
+    wt = sub.add_parser("watch", help="从当前持仓生成止盈/止损/追踪止盈监控规则草案")
+    wt.add_argument("--ledger", action="append", help=ledger_help)
+    wt.add_argument("--db", help="从 SQLite order_events 补充成交")
+    wt.add_argument("--take-profit", type=float, default=8.0, help="止盈阈值 %%，0 表示不生成，默认 8")
+    wt.add_argument("--stop-loss", type=float, default=5.0, help="止损阈值 %%，0 表示不生成，默认 5")
+    wt.add_argument("--trailing", type=float, help="追踪止盈回撤 %%，默认不生成")
+    wt.add_argument("--cooldown", type=int, default=30, help="同规则冷却分钟，默认 30")
+    wt.add_argument("--out", help="规则配置写到该 JSON（可直接给 monitor --config）")
+    wt.add_argument("--json", action="store_true", help="输出完整 JSON")
 
     screen = sub.add_parser(
         "screen",
@@ -798,6 +821,141 @@ def _run_risk(args: argparse.Namespace) -> int:
     return 0
 
 
+def _journal_ledgers(args: argparse.Namespace) -> list[str]:
+    paths = [str(item) for item in (getattr(args, "ledger", None) or [])]
+    return paths or [str(Path(".openalpha") / "broker_audit.jsonl")]
+
+
+def _journal_db(args: argparse.Namespace) -> database.LocalDatabase | None:
+    path = getattr(args, "db", None)
+    if not path:
+        return None
+    try:
+        return database.LocalDatabase(path)
+    except Exception:
+        return None
+
+
+def _journal_quote_fn(args: argparse.Namespace):
+    if not getattr(args, "live_price", False):
+        return None
+    provider = EastmoneyQuoteProvider()
+
+    def quote_fn(symbol: str) -> dict[str, Any] | None:
+        try:
+            evidences = provider.fetch(symbol)
+        except Exception:
+            return None
+        for evidence in evidences:
+            if getattr(evidence, "metric", "") == "last_price" and evidence.value not in (None, ""):
+                return {"price": evidence.value}
+        return None
+
+    return quote_fn
+
+
+def _run_journal(args: argparse.Namespace) -> int:
+    payload = journal.review(
+        ledgers=_journal_ledgers(args),
+        db=_journal_db(args),
+        quote_fn=_journal_quote_fn(args),
+    )
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    print(journal.render_summary(payload))
+    if payload["closed"]:
+        print("最近已平仓：")
+        for trade in payload["closed"][-10:]:
+            days = f"{trade['holding_days']:.1f} 天" if trade.get("holding_days") is not None else "—"
+            print(
+                f"  {trade['symbol']} {trade['quantity']:g} 股 "
+                f"{trade['entry_price']}→{trade['exit_price']} "
+                f"盈亏 {trade['pnl']:+.2f} ({trade['pnl_pct']:+.2f}%) 持有 {days}"
+            )
+    print(journal.JOURNAL_DISCLAIMER)
+    return 0
+
+
+def _run_review(args: argparse.Namespace) -> int:
+    payload = journal.review(
+        ledgers=_journal_ledgers(args),
+        db=_journal_db(args),
+        quote_fn=_journal_quote_fn(args),
+    )
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    stats = payload["stats"]
+    print(f"交易复盘 · 已平仓 {stats['count']} 笔 · 成交 {payload['fills_count']} 笔")
+    if not stats["count"]:
+        print("  暂无可复盘的已平仓交易。")
+        for gap in payload["gaps"][:3]:
+            print(f"  - {gap}")
+        print(journal.JOURNAL_DISCLAIMER)
+        return 0
+
+    def show(value: Any, suffix: str = "") -> str:
+        return "—" if value is None else f"{value}{suffix}"
+
+    rows = [
+        ("胜率", show(stats["win_rate_pct"], "%")),
+        ("盈亏比", show(stats["payoff"])),
+        ("单笔期望", show(stats["expectation"])),
+        ("已实现盈亏", show(stats["total_pnl"])),
+        ("最大连续亏损", f"{stats['worst_streak']} 笔"),
+        ("平均持有", show(stats["avg_holding_days"], " 天")),
+        ("计划覆盖率", show(stats["plan_coverage_pct"], "%")),
+        ("已实现回撤", show(stats["max_drawdown"])),
+    ]
+    for label, value in rows:
+        print(f"  {label}：{value}")
+    if stats["disposal_effect"]:
+        print(f"  处置效应：{stats['disposal_effect']['detail']}")
+    if stats["by_symbol"]:
+        print("  按标的：")
+        for item in stats["by_symbol"][:8]:
+            print(
+                f"    {item['symbol']} {item['trades']} 笔 · 盈亏 {item['pnl']:+.2f} · "
+                f"胜率 {item['win_rate_pct']}%"
+            )
+    for gap in payload["gaps"][:5]:
+        print(f"  缺口：{gap}")
+    print(journal.JOURNAL_DISCLAIMER)
+    return 0
+
+
+def _run_watch(args: argparse.Namespace) -> int:
+    payload = journal.review(ledgers=_journal_ledgers(args), db=_journal_db(args))
+    positions = payload["positions"]
+    if not positions:
+        print("当前账本没有持仓，无法生成监控规则。")
+        for gap in payload["gaps"][:3]:
+            print(f"  - {gap}")
+        return 0
+    rules = journal.rules_from_positions(
+        positions,
+        take_profit_pct=args.take_profit if args.take_profit and args.take_profit > 0 else None,
+        stop_loss_pct=args.stop_loss if args.stop_loss and args.stop_loss > 0 else None,
+        trailing_pct=args.trailing,
+        cooldown_minutes=args.cooldown,
+    )
+    config = {"rules": rules, "scan_interval_seconds": 300}
+    if args.out:
+        target = Path(args.out).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"已写入 {target}（可直接 monitor --config {target}）")
+    if args.json:
+        print(json.dumps(config, ensure_ascii=False, indent=2))
+        return 0
+    print(f"从 {len(positions)} 只持仓生成 {len(rules)} 条监控规则：")
+    for rule in rules:
+        print(f"  {rule['kind']:<18} {rule['symbol']:<10} 阈值 {rule['threshold']}")
+    print("提示：阈值为纪律模板，不是最优参数；成本价取自账本平均成本。")
+    return 0
+
+
 def _run_alert_plan(args: argparse.Namespace) -> int:
     from . import orchestration
 
@@ -1184,6 +1342,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"{status}\t{';'.join(item.get('blocks') or [])[:80]}"
             )
         return 0
+
+    if args.command == "journal":
+        return _run_journal(args)
+    if args.command == "review":
+        return _run_review(args)
+    if args.command == "watch":
+        return _run_watch(args)
 
     store = FeedbackStore(args.store)
     if args.command == "feedback-add":

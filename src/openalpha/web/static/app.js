@@ -130,6 +130,7 @@ var PAGES = {
   trading: ['交易与执行 / 交易员工作台', '交易员工作台', '把显式给出的条件转成计划、仓位、止损、体检、压力测试与复盘清单。'],
   monitor: ['交易与执行 / 监控告警', '监控告警', '14 类预警规则、冷却去重与 JSONL 告警台账，可单次扫描或 CLI 常驻。'],
   broker: ['交易与执行 / 券商下单', '券商下单', '预演 → 显式确认 → 适配器三段风控；默认纸面撮合，不发送真实资金委托。'],
+  journal: ['交易与执行 / 交易复盘', '交易复盘', '从本地成交台账重建持仓与已实现盈亏，统计胜率、盈亏比、期望与纪律问题。'],
   health: ['系统与协作 / 数据源健康', '数据源健康', '记录本进程最近一次真实调用的状态、耗时与失败原因，重启后重置。'],
   feedback: ['系统与协作 / 反馈闭环', '反馈闭环', '结构化反馈台账、issue 正文导出与状态标签同步，供社区共建。'],
   database: ['系统与协作 / 本地数据库', '本地数据库', '标准库 SQLite 统一归档本机数据，支持只读 SQL 查询、幂等导入与全库导出。'],
@@ -910,6 +911,144 @@ function renderBacktest(data) {
   setHTML('bt-result', html);
 }
 
+function journalCard(label, value, detail) {
+  return '<div class="metric-card"><div class="metric-label">' + esc(label) +
+    '</div><div class="metric-value">' + value + '</div><div class="metric-detail">' + esc(detail) + '</div></div>';
+}
+
+function renderJournal(data) {
+  var s = data.stats || {};
+  var positions = data.positions || [];
+  var closed = data.closed || [];
+  var html = '<h2>账本概览</h2>';
+  html += '<p class="hint">成交 ' + fmt(data.fills_count, 0) + ' 笔 · 持仓 ' + positions.length +
+    ' 只 · 已平仓 ' + fmt(s.count, 0) + ' 笔</p>';
+  html += '<div class="grid cards">' +
+    journalCard('胜率', s.win_rate_pct == null ? '—' : fmt(s.win_rate_pct, 1) + '%', '已平仓 ' + fmt(s.count, 0) + ' 笔') +
+    journalCard('盈亏比', s.payoff == null ? '—' : fmt(s.payoff, 2), '平均盈利 / 平均亏损') +
+    journalCard('单笔期望', s.expectation == null ? '—' : fmt(s.expectation, 2), '为负说明系统不可持续') +
+    journalCard('已实现盈亏', s.total_pnl == null ? '—' : fmt(s.total_pnl, 2), '已实现回撤 ' + fmt(s.max_drawdown, 2)) +
+    '</div>';
+
+  if (s.worst_streak != null) {
+    html += '<p class="hint">最大连续亏损 ' + fmt(s.worst_streak, 0) + ' 笔 · 平均持有 ' +
+      (s.avg_holding_days == null ? '—' : fmt(s.avg_holding_days, 1) + ' 天') + ' · 计划覆盖率 ' +
+      (s.plan_coverage_pct == null ? '—' : fmt(s.plan_coverage_pct, 1) + '%') + '</p>';
+  }
+  if (s.disposal_effect) {
+    html += '<div class="notice">处置效应：' + esc(s.disposal_effect.detail) + '</div>';
+  }
+
+  if (positions.length) {
+    html += '<h3>当前持仓</h3><table><thead><tr><th>代码</th><th>数量</th><th>成本</th><th>成本额</th><th>批次</th>';
+    if (data.marks) html += '<th>最新价</th><th>浮动盈亏</th>';
+    html += '</tr></thead><tbody>';
+    positions.forEach(function (p) {
+      html += '<tr><td>' + esc(p.symbol) + '</td><td>' + fmt(p.quantity, 0) + '</td><td>' + fmt(p.avg_cost, 3) +
+        '</td><td>' + fmt(p.cost_value, 2) + '</td><td>' + fmt(p.lots, 0) + '</td>';
+      if (data.marks) {
+        var mark = (data.marks.positions || []).filter(function (m) { return m.symbol === p.symbol; })[0] || {};
+        var cls = (mark.unrealized_pnl || 0) >= 0 ? 'up' : 'down';
+        html += '<td>' + (mark.price == null ? '—' : fmt(mark.price, 2)) + '</td><td class="' + cls + '">' +
+          (mark.unrealized_pnl == null ? '—' : fmt(mark.unrealized_pnl, 2)) + '</td>';
+      }
+      html += '</tr>';
+    });
+    html += '</tbody></table>';
+  }
+
+  if (closed.length) {
+    html += '<h3>已平仓交易</h3><table><thead><tr><th>代码</th><th>数量</th><th>买入</th><th>卖出</th><th>盈亏</th>' +
+      '<th>收益率</th><th>持有天数</th><th>按计划</th></tr></thead><tbody>';
+    closed.slice(-20).reverse().forEach(function (t) {
+      var cls = t.pnl >= 0 ? 'up' : 'down';
+      html += '<tr><td>' + esc(t.symbol) + '</td><td>' + fmt(t.quantity, 0) + '</td><td>' + fmt(t.entry_price, 3) +
+        '</td><td>' + fmt(t.exit_price, 3) + '</td><td class="' + cls + '">' + fmt(t.pnl, 2) + '</td><td class="' +
+        cls + '">' + (t.pnl_pct == null ? '—' : fmt(t.pnl_pct, 2) + '%') + '</td><td>' +
+        (t.holding_days == null ? '—' : fmt(t.holding_days, 1)) + '</td><td>' + (t.followed_plan ? '是' : '—') +
+        '</td></tr>';
+    });
+    html += '</tbody></table>';
+  }
+
+  if ((s.by_symbol || []).length) {
+    html += '<h3>按标的</h3><table><thead><tr><th>代码</th><th>笔数</th><th>盈亏</th><th>胜率</th></tr></thead><tbody>';
+    s.by_symbol.forEach(function (item) {
+      var cls = item.pnl >= 0 ? 'up' : 'down';
+      html += '<tr><td>' + esc(item.symbol) + '</td><td>' + fmt(item.trades, 0) + '</td><td class="' + cls + '">' +
+        fmt(item.pnl, 2) + '</td><td>' + fmt(item.win_rate_pct, 1) + '%</td></tr>';
+    });
+    html += '</tbody></table>';
+  }
+
+  html += listBlock('数据缺口', data.gaps) +
+    '<p class="disclaimer-text">' + esc(data.disclaimer || '') + '</p>';
+  setHTML('jn-result', html);
+}
+
+function renderJournalRules(data) {
+  var rules = data.rules || [];
+  if (!rules.length) {
+    setHTML('jn-rules-result', '<p class="hint">当前没有持仓，未生成规则。</p>' + listBlock('数据缺口', data.gaps));
+    return;
+  }
+  var html = '<p class="hint">共 ' + rules.length + ' 条规则，成本价取自账本平均成本。</p>';
+  html += '<table><thead><tr><th>规则</th><th>标的</th><th>类型</th><th>阈值</th><th>成本</th></tr></thead><tbody>';
+  rules.forEach(function (r) {
+    html += '<tr><td>' + esc(r.id) + '</td><td>' + esc(r.symbol) + '</td><td>' + esc(r.kind) + '</td><td>' +
+      fmt(r.threshold, 1) + '</td><td>' + fmt((r.params || {}).cost, 3) + '</td></tr>';
+  });
+  html += '</tbody></table>';
+  html += listBlock('数据缺口', data.gaps);
+  html += '<div class="actions"><button type="button" id="jn-copy">复制规则 JSON</button></div>';
+  setHTML('jn-rules-result', html);
+  var copy = $('jn-copy');
+  if (copy) copy.addEventListener('click', function () {
+    var text = JSON.stringify({ rules: rules, scan_interval_seconds: 300 }, null, 2);
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(text).then(function () { toast('已复制规则 JSON'); });
+    } else {
+      toast('当前环境不支持剪贴板，可改用 watch --out 写文件');
+    }
+  });
+}
+
+async function loadJournal() {
+  try {
+    renderJournal(await api('/api/journal'));
+  } catch (err) {
+    setHTML('jn-result', '<p class="hint">账本暂不可读：' + esc(err.message) + '</p>');
+  }
+}
+
+function bindJournal() {
+  var form = $('jn-form');
+  if (form) form.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    try {
+      setHTML('jn-result', loadingHTML('正在重建账本…'));
+      var raw = ($('jn-ledger').value || '').split(',').map(function (item) { return item.trim(); }).filter(Boolean);
+      var payload = { mark: $('jn-mark').checked };
+      if (raw.length) payload.ledgers = raw;
+      renderJournal(await api('/api/journal', { method: 'POST', body: JSON.stringify(payload) }));
+      toast('账本已刷新');
+    } catch (err) { showError('jn-result', err); }
+  });
+  var rulesBtn = $('jn-rules');
+  if (rulesBtn) rulesBtn.addEventListener('click', async function () {
+    try {
+      setHTML('jn-rules-result', loadingHTML('正在生成规则…'));
+      var payload = {
+        take_profit_pct: $('jn-take-profit').value,
+        stop_loss_pct: $('jn-stop-loss').value,
+        trailing_pct: $('jn-trailing').value || null
+      };
+      renderJournalRules(await api('/api/journal/rules', { method: 'POST', body: JSON.stringify(payload) }));
+      toast('规则已生成');
+    } catch (err) { showError('jn-rules-result', err); }
+  });
+}
+
 function renderRisk(data) {
   var html = '<div class="card"><h2>组合风险</h2>';
   html += '<div class="grid cards">' +
@@ -1390,4 +1529,6 @@ document.addEventListener('DOMContentLoaded', function () {
   loadDbStatus();
   loadDbTables();
   loadDbEvents();
+  bindJournal();
+  loadJournal();
 });

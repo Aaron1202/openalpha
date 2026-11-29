@@ -23,6 +23,7 @@ from .. import (
     backtest,
     broker,
     database,
+    journal,
     market_data,
     monitor,
     orchestration,
@@ -199,6 +200,61 @@ class WebApp:
         return {"started": True, "job": self._market_job_snapshot()}
 
     # ---------- 进阶分析 ----------
+    def _journal(self, payload: dict[str, Any]) -> dict[str, Any]:
+        ledgers = payload.get("ledgers") or payload.get("ledger")
+        if isinstance(ledgers, str):
+            ledgers = [ledgers]
+        if not ledgers:
+            ledgers = [str(Path(self.root) / ".openalpha" / "broker_audit.jsonl")]
+        quote_fn = None
+        if payload.get("mark"):
+            provider = self.quote_provider
+
+            def quote_fn(symbol: str) -> dict[str, Any] | None:
+                try:
+                    items = provider.fetch(symbol)
+                except Exception:  # noqa: BLE001 - 取价失败只记缺口
+                    return None
+                for item in items:
+                    if getattr(item, "metric", "") == "last_price" and item.value not in (None, ""):
+                        return {"price": item.value}
+                return None
+
+        return journal.review(
+            ledgers=[str(item) for item in ledgers],
+            records=payload.get("records"),
+            db=self.db,
+            quote_fn=quote_fn,
+        )
+
+    def _journal_rules(self, payload: dict[str, Any]) -> dict[str, Any]:
+        book = self._journal({"mark": False})
+        positions = book.get("positions") or []
+
+        def threshold(key: str, default: float | None) -> float | None:
+            value = payload.get(key, default)
+            if value in (None, ""):
+                return None
+            try:
+                number = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{key} 必须是数字") from exc
+            return number if number > 0 else None
+
+        return {
+            "schema_version": "openalpha.journal/v1",
+            "rules": journal.rules_from_positions(
+                positions,
+                take_profit_pct=threshold("take_profit_pct", 8.0),
+                stop_loss_pct=threshold("stop_loss_pct", 5.0),
+                trailing_pct=threshold("trailing_pct", None),
+                cooldown_minutes=int(payload.get("cooldown_minutes") or 30),
+            ),
+            "positions": positions,
+            "gaps": book.get("gaps") or [],
+            "disclaimer": journal.JOURNAL_DISCLAIMER,
+        }
+
     def _backtest(self, payload: dict[str, Any]) -> dict[str, Any]:
         bars = payload.get("bars")
         pool_meta: dict[str, Any] | None = None
@@ -482,6 +538,13 @@ class WebApp:
                 return 200, self._market_update_status()
             if route == "/api/backtest" and method == "POST":
                 return 200, self._backtest(self._body(body))
+            if route == "/api/journal" and method in ("GET", "POST"):
+                payload = self._body(body) if method == "POST" else {}
+                if method == "GET" and self._query(merged_query, "mark", "") == "1":
+                    payload["mark"] = True
+                return 200, self._journal(payload)
+            if route == "/api/journal/rules" and method == "POST":
+                return 200, self._journal_rules(self._body(body))
             if route == "/api/portfolio-risk" and method == "POST":
                 return 200, self._portfolio_risk(self._body(body))
             if route == "/api/alert-plan" and method == "POST":
