@@ -15,7 +15,7 @@ import os
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -25,8 +25,10 @@ from .models import DISCLAIMER
 from .providers import (
     CNInfoAnnouncementProvider,
     DataUnavailable,
+    EastmoneyFlowProvider,
     EastmoneyKlineProvider,
     EastmoneyQuoteProvider,
+    latest_net_flow_wan,
 )
 
 RULE_KINDS = frozenset(
@@ -294,6 +296,7 @@ class MonitorEngine:
         quote_provider: Any | None = None,
         kline_provider: Any | None = None,
         announcement_provider: Any | None = None,
+        flow_provider: Any | None = None,
         store: AlertStore | None = None,
         seen_store: SeenStore | None = None,
         now_fn: Callable[[], datetime] | None = None,
@@ -302,6 +305,9 @@ class MonitorEngine:
         self.quote_provider = quote_provider or EastmoneyQuoteProvider()
         self.kline_provider = kline_provider or EastmoneyKlineProvider()
         self.announcement_provider = announcement_provider
+        self.flow_provider = (
+            EastmoneyFlowProvider() if flow_provider is None else flow_provider
+        )
         self.store = store or AlertStore()
         self.seen_store = seen_store or SeenStore()
         self._now = now_fn or (lambda: datetime.now(timezone.utc))
@@ -319,6 +325,7 @@ class MonitorEngine:
             if not rule.enabled:
                 continue
             scanned += 1
+            effective_rule = rule
             if rule.kind in QUOTE_KINDS:
                 if rule.symbol not in quotes:
                     quote, meta, gap = self._quote(rule.symbol)
@@ -353,13 +360,32 @@ class MonitorEngine:
             elif rule.kind in FLOW_KINDS:
                 source, as_of, quality = "调用方输入（未核实）", None, "unverified"
                 quote = {}
+                flow_params = dict(rule.params or {})
+                if flow_params.get("net_flow") is None and self.flow_provider is not None:
+                    try:
+                        evidence = self.flow_provider.fetch(rule.symbol, limit=1)
+                        net, flow_day = latest_net_flow_wan(evidence)
+                        if net is None:
+                            gaps.append(
+                                f"规则 {rule.id}：资金流数据源未返回主力净额，未回退成占位值"
+                            )
+                        else:
+                            flow_params["net_flow"] = net
+                            source = getattr(self.flow_provider, "source", "第三方资金流源（需核实原文）")
+                            as_of = flow_day
+                            quality = getattr(self.flow_provider, "quality", "secondary")
+                    except Exception as exc:
+                        # 第三方 provider 可能抛任意异常：只记缺口，不让一条规则中断整轮扫描
+                        gaps.append(f"规则 {rule.id}：资金流取数失败（{exc}），未使用占位值")
+                if flow_params != rule.params:
+                    effective_rule = replace(rule, params=flow_params)
             else:  # daily_review
                 quote = {}
                 source, as_of, quality = "本地告警台账", now.date().isoformat(), "unverified"
 
             try:
                 result = self._evaluate(
-                    rule, quote, series_cache.get(rule.symbol, []), now
+                    effective_rule, quote, series_cache.get(rule.symbol, []), now
                 )
             except ValueError as exc:
                 gaps.append(f"规则 {rule.id}：{exc}")
@@ -457,6 +483,7 @@ class MonitorEngine:
         return {
             "quote": describe(self.quote_provider),
             "kline": describe(self.kline_provider),
+            "flow": describe(self.flow_provider),
             "announcement": (
                 describe(self.announcement_provider)
                 if self.announcement_provider is not None

@@ -9,7 +9,7 @@ import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
-from openalpha import backtest, broker, orchestration, portfolio_risk, trading
+from openalpha import backtest, broker, monitor, orchestration, portfolio_risk, trading
 from openalpha.models import Evidence
 from openalpha.providers.flows import EastmoneyFlowProvider, latest_net_flow_wan
 from openalpha.providers.fundamentals import (
@@ -93,9 +93,40 @@ class FundamentalProviderTests(unittest.TestCase):
         self.assertAlmostEqual(values["profit_growth"], 100.0 / 9.0)
 
         screener_input, gaps = to_screener_fundamentals(evidence, pe=21.5)
-        self.assertAlmostEqual(screener_input["roe"], 24.47)
-        self.assertAlmostEqual(screener_input["pe"], 21.5)
+        self.assertAlmostEqual(screener_input["roe"]["value"], 24.47)
+        self.assertEqual(screener_input["roe"]["quality"], "secondary")
+        self.assertEqual(screener_input["roe"]["as_of"], "2026-09-30")
+        self.assertAlmostEqual(screener_input["pe"]["value"], 21.5)
+        self.assertEqual(screener_input["pe"]["quality"], "unverified")
         self.assertTrue(any("PB" in gap for gap in gaps))
+
+    def test_output_feeds_screener_directly(self) -> None:
+        from openalpha import screener as screener_module
+
+        evidence = [
+            Evidence(
+                statement="x", source="F10", as_of="2026-09-30",
+                metric=f"fundamental.{name}", quality="secondary", value=value,
+            )
+            for name, value in (("roe", 24.47), ("revenue_growth", 1.82), ("profit_growth", -0.25))
+        ]
+        fundamentals, _ = to_screener_fundamentals(
+            evidence, pe=21.5, pb=3.0, pe_source="调用方估值", pe_as_of="2026-11-27"
+        )
+        result = screener_module.evaluate_candidate(
+            "medium_long",
+            {
+                "symbol": "600519",
+                "bars": synth_bars(150),
+                "fundamentals": fundamentals,
+                "source": "test",
+                "as_of": "2026-11-27",
+                "quality": "unverified",
+            },
+        )
+        self.assertFalse(any("必须是对象" in gap or "缺少合法出处" in gap for gap in result.gaps))
+        factor_names = {factor.key for factor in result.factors}
+        self.assertIn("fundamentals", factor_names)
 
     def test_dirty_values_are_skipped(self) -> None:
         payload = {
@@ -155,6 +186,21 @@ class BacktestEngineTests(unittest.TestCase):
         self.assertEqual(len(result.equity_curve), len(bars))
         self.assertIsNotNone(result.metrics["win_rate_pct"])
 
+    def test_signal_executes_next_day_not_same_day(self) -> None:
+        bars = synth_bars(20)
+        signals = [False] * 5 + [True] * 15
+        result = backtest.run_backtest(
+            {"AAA": bars},
+            {"AAA": signals},
+            backtest.BacktestConfig(initial_cash=100000.0, max_position_pct=100.0),
+        )
+        buys = [item for item in result.trades if item["side"] == "buy"]
+        self.assertTrue(buys)
+        self.assertEqual(buys[0]["date"], bars[6]["date"])  # 第 5 根出信号，第 6 根成交
+        self.assertNotEqual(buys[0]["date"], bars[5]["date"])
+        self.assertEqual(result.metrics["execution_lag_days"], 1)
+        self.assertTrue(any("T+1 日收盘成交" in gap for gap in result.gaps))
+
     def test_signal_length_guard(self) -> None:
         bars = synth_bars()
         with self.assertRaises(ValueError):
@@ -168,6 +214,31 @@ class BacktestEngineTests(unittest.TestCase):
         self.assertIn("in_sample", result)
         self.assertIn("out_of_sample", result)
         self.assertTrue(any("样本外区间未参与" in gap for gap in result["gaps"]))
+
+    def test_train_test_output_can_be_audited(self) -> None:
+        from openalpha.skills.backtest import BacktestOverfitSkill
+
+        bars = [
+            {"date": (date(2025, 1, 1) + timedelta(days=i)).isoformat(), "close": 100.0 * (1.02 ** i)}
+            for i in range(60)
+        ]
+        signals = [True] * 42 + [False] * 18  # 样本内持有、样本外空仓
+        result = backtest.run_train_test({"AAA": bars}, {"AAA": signals})
+        self.assertIn("return", result["in_sample"])
+        self.assertEqual(result["observations"], 60)
+        context = {
+            "numbers": {
+                "backtest": {
+                    "in_sample": result["in_sample"],
+                    "out_of_sample": result["out_of_sample"],
+                    "trials": result["trials"],
+                    "observations": result["observations"],
+                }
+            },
+            "gaps": [],
+        }
+        statements = [item.statement for item in BacktestOverfitSkill().run(context)]
+        self.assertTrue(any("收益率" in statement for statement in statements), statements)
 
     def test_screener_signals_are_bounded(self) -> None:
         bars = synth_bars(150)
@@ -243,6 +314,85 @@ class AlertWorkflowTests(unittest.TestCase):
             config={"acknowledge_auto_submit": True},
         )
         self.assertEqual(approved["submissions"][0]["status"], "dry_run")
+
+
+class MonitorFlowIntegrationTests(unittest.TestCase):
+    class FakeFlow:
+        name = "fake_flow"
+        source = "测试资金流源"
+        quality = "secondary"
+
+        def __init__(self, value: float | None = -60_000_000.0, fail: bool = False) -> None:
+            self.value = value
+            self.fail = fail
+            self.calls = 0
+
+        def fetch(self, symbol: str, limit: int = 1) -> list[Evidence]:
+            self.calls += 1
+            if self.fail:
+                raise Exception("接口不可达")
+            if self.value is None:
+                return []
+            return [
+                Evidence(
+                    statement="x", source=self.source, as_of="2026-11-27",
+                    metric="capital_flow.main_net", quality="secondary",
+                    value=self.value, unit="CNY",
+                )
+            ]
+
+    def _engine(self, flow: object, params: dict | None = None) -> tuple[object, object]:
+        tmp = Path(tempfile.mkdtemp(prefix="oa-flow-"))
+        rule = monitor.rule_from_dict(
+            {
+                "id": "f1",
+                "symbol": "600519",
+                "kind": "capital_flow",
+                "threshold": 5000,
+                "params": params or {},
+            }
+        )
+        engine = monitor.MonitorEngine(
+            [rule],
+            flow_provider=flow,
+            store=monitor.AlertStore(tmp / "alerts.jsonl"),
+            seen_store=monitor.SeenStore(tmp / "seen.json"),
+        )
+        return engine, tmp
+
+    def test_flow_provider_feeds_rule(self) -> None:
+        from openalpha import monitor
+
+        flow = self.FakeFlow()
+        engine, _ = self._engine(flow)
+        result = engine.scan_once()
+        self.assertEqual(flow.calls, 1)
+        self.assertEqual(len(result["alerts"]), 1)
+        alert = result["alerts"][0]
+        self.assertEqual(alert["value"], -6000.0)
+        self.assertEqual(alert["source"], "测试资金流源")
+        self.assertEqual(alert["as_of"], "2026-11-27")
+        self.assertEqual(alert["quality"], "secondary")
+        self.assertEqual(result["data_sources"]["flow"]["name"], "fake_flow")
+
+    def test_manual_net_flow_takes_priority(self) -> None:
+        from openalpha import monitor
+
+        flow = self.FakeFlow()
+        engine, _ = self._engine(flow, {"net_flow": 8000.0})
+        result = engine.scan_once()
+        self.assertEqual(flow.calls, 0)
+        self.assertEqual(len(result["alerts"]), 1)
+        self.assertEqual(result["alerts"][0]["source"], "调用方输入（未核实）")
+
+    def test_fetch_failure_writes_gap(self) -> None:
+        from openalpha import monitor
+
+        flow = self.FakeFlow(fail=True)
+        engine, _ = self._engine(flow)
+        result = engine.scan_once()
+        self.assertEqual(result["alerts"], [])
+        self.assertTrue(any("资金流取数失败" in gap for gap in result["gaps"]))
 
 
 class JournalReviewBugTests(unittest.TestCase):

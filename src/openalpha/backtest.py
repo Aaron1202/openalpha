@@ -138,6 +138,8 @@ def _metrics(result: BacktestResult, config: BacktestConfig, days: int) -> None:
         "start_equity": round(start_equity, 2),
         "end_equity": round(end_equity, 2),
         "total_return_pct": round(total_return, 3),
+        # 兼容 backtest_overfit 技能的字段名（与 total_return_pct 同口径）
+        "return": round(total_return, 3),
         "annual_return_pct": round(annual, 3),
         "annual_volatility_pct": round(vol, 3),
         "sharpe": round(sharpe, 3),
@@ -148,6 +150,7 @@ def _metrics(result: BacktestResult, config: BacktestConfig, days: int) -> None:
         "avg_loss": round(abs(sum(losses) / len(losses)), 2) if losses else None,
         "payoff": round((sum(wins) / len(wins)) / abs(sum(losses) / len(losses)), 3) if wins and losses else None,
         "trading_days": days,
+        "execution_lag_days": 1,  # T 日信号 -> T+1 日收盘成交
         "cost_total": round(sum(float(item["cost"]) for item in result.trades), 2),
     }
 
@@ -189,6 +192,7 @@ def run_backtest(
         if missing:
             result.gaps.append(f"{code} 在组合日历内缺 {len(missing)} 个交易日行情，该日不补价、不成交")
 
+    result.gaps.append("执行时点：信号 T 日收盘后产生，T+1 日收盘成交，不用信号当日价格成交")
     cash = cfg.initial_cash
     holdings: dict[str, dict[str, Any]] = {}  # code -> {quantity, buy_date, cost_basis}
     slippage = 1.0 + cfg.slippage_bps / 10000.0
@@ -200,7 +204,8 @@ def run_backtest(
         for code in list(holdings):
             if code not in prices or day not in pos_index[code]:
                 continue
-            if targets[code][pos_index[code][day]]:
+            signal_pos = pos_index[code][day] - 1  # T 日信号，T+1 执行
+            if signal_pos < 0 or targets[code][signal_pos]:
                 continue
             holding = holdings[code]
             held_days = pos_index[code][day] - pos_index[code][holding["buy_date"]]
@@ -228,7 +233,8 @@ def run_backtest(
             if code in holdings or code not in prices:
                 continue
             pos = pos_index[code].get(day)
-            if pos is None or not targets[code][pos]:
+            signal_pos = None if pos is None else pos - 1
+            if signal_pos is None or signal_pos < 0 or not targets[code][signal_pos]:
                 continue
             price = prices[code] * slippage
             budget = min(cfg.initial_cash * cfg.max_position_pct / 100.0, cash)
@@ -332,6 +338,7 @@ def run_train_test(
         "in_sample": inside.metrics,
         "out_of_sample": outside.metrics,
         "trials": trials,
+        "observations": inside.metrics.get("trading_days", 0) + outside.metrics.get("trading_days", 0),
         "train_test_split": train_ratio,
         "in_sample_result": inside.to_dict(),
         "out_of_sample_result": outside.to_dict(),

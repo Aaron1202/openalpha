@@ -180,4 +180,13 @@
 - CLI 新增 `backtest` / `risk` / `alert-plan`；Web 新增 `/api/backtest` / `/api/portfolio-risk` / `/api/alert-plan` 与「进阶分析」页签。
 - 测试新增 `tests/test_advanced_capabilities.py` 17 项（注入 opener 的 provider 解析、回测成本与 T+1、样本外、组合风险口径、编排双闸门、复盘 bug、Web API 错误输入）。全量 315 项通过。
 
+### 衔接修复交付记录（2026-11-29，v0.16.1）
+
+- 复核发现 v0.16 的四个能力模块本身可用，但与既有工作流的衔接存在缺口，本版逐项修复。
+- `to_screener_fundamentals()` 改为输出 `{"value","source","as_of","quality"}` 对象，匹配 `screener.FUNDAMENTAL_RULES` 的契约；F10 指标保留 `secondary` 与报告期，PE/PB 默认标 `unverified`。实测此前会被选股跳过全部基本面因子，现在可直接消费。
+- 回测 metrics 增加 `return` 别名与顶层 `observations`，`backtest_overfit` 技能原本只检查到夏普衰减、静默跳过收益率衰减，现在两项都生效。
+- `MonitorEngine` 新增可注入 `flow_provider`，默认东方财富资金流；`capital_flow` 规则未手工提供 `net_flow` 时自动取最新主力净额（万元），告警带 provider 来源、时点与 `secondary` 等级；取数失败写缺口不回退。手工 `net_flow` 优先，不发起网络请求。真实演练：600519 主力净流出 9923.89 万元触发阈值 5000 万元的告警。
+- 回测成交从「信号当日收盘」改为「T+1 日收盘」，消除执行时点前视；metrics 标 `execution_lag_days=1`，并保留 T+1 不可当日卖出的约束。
+- 测试新增 6 项（基本面直连选股、回测审计字段、资金流自动取数/手工优先/失败缺口、T+1 成交时点），全量 321 项通过。
+
 > 想认领其中一项？直接在对应 issue 评论"认领"，或开一个 PR 草案。

@@ -169,13 +169,33 @@ def growth_rates(evidence: list[Evidence]) -> tuple[dict[str, float], list[str]]
     return out, gaps
 
 
+def _observation(value: float, source: str, as_of: str | None, quality: str) -> dict[str, Any]:
+    """``screener`` 要求每个基本面因子都是带出处的对象，而不是裸数字。"""
+    return {
+        "value": float(value),
+        "source": source,
+        "as_of": as_of,
+        "quality": quality,
+    }
+
+
 def to_screener_fundamentals(
     evidence: list[Evidence],
     *,
     pe: float | None = None,
     pb: float | None = None,
+    pe_source: str | None = None,
+    pb_source: str | None = None,
+    pe_as_of: str | None = None,
+    pb_as_of: str | None = None,
+    pe_quality: str = "unverified",
+    pb_quality: str = "unverified",
 ) -> tuple[dict[str, Any], list[str]]:
-    """转换成 ``screener`` 的基本面输入；PE/PB 未传入时写缺口。"""
+    """转换成 ``screener`` 可直接消费的基本面输入（每个因子带出处）。
+
+    F10 指标保留各自报告期与 ``secondary`` 等级；PE/PB 由调用方提供，
+    默认标为 ``unverified``，不冒充 F10 给出的数字。
+    """
     values: dict[str, float] = {}
     latest: dict[str, str] = {}
     for item in evidence:
@@ -185,21 +205,27 @@ def to_screener_fundamentals(
         if name not in latest or item.as_of > latest[name]:
             latest[name] = item.as_of
             values[name] = float(item.value)
+    as_of = max(latest.values()) if latest else None
     result: dict[str, Any] = {}
     for key in ("roe", "eps", "revenue", "profit"):
         if key in values:
-            result[key] = values[key]
+            result[key] = _observation(values[key], SOURCE, latest[key], QUALITY)
     growth, gaps = growth_rates(evidence)
-    result.update(growth)
+    for key, value in growth.items():
+        result[key] = _observation(value, SOURCE, as_of, QUALITY)
     if pe is not None and pe > 0:
-        result["pe"] = float(pe)
+        result["pe"] = _observation(
+            pe, pe_source or "调用方提供的估值输入（未核实）", pe_as_of or as_of, pe_quality
+        )
     else:
         gaps.append("未提供 PE：中长线基本面因子缺少估值项")
     if pb is not None and pb > 0:
-        result["pb"] = float(pb)
+        result["pb"] = _observation(
+            pb, pb_source or "调用方提供的估值输入（未核实）", pb_as_of or as_of, pb_quality
+        )
     else:
         gaps.append("未提供 PB：中长线基本面因子缺少估值项")
-    result["as_of"] = max(latest.values()) if latest else None
+    result["as_of"] = as_of
     result["source"] = SOURCE
     result["quality"] = QUALITY
     return result, gaps
