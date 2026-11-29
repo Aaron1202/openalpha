@@ -348,7 +348,8 @@ function renderScreener(data) {
   html += '<p class="hint">' + esc(data.schema_version) + ' · 数据时点 ' + esc(data.as_of || '缺失') +
     ' · 候选 ' + data.universe_size + ' 只 · 有效评分 ' + data.scored_count + ' 只 · 入选观察 ' + data.selected_count + ' 只</p>';
   html += '<div class="grid cards">' +
-    '<div class="metric-card"><div class="metric-label">候选池</div><div class="metric-value">' + data.universe_size + '</div><div class="metric-detail">由调用方显式提供</div></div>' +
+    '<div class="metric-card"><div class="metric-label">候选池</div><div class="metric-value">' + data.universe_size + '</div><div class="metric-detail">' +
+    (data.pool ? esc(data.pool.horizon) + ' · ' + esc(data.pool.as_of || '时点缺失') : '由调用方显式提供') + '</div></div>' +
     '<div class="metric-card"><div class="metric-label">有效评分</div><div class="metric-value">' + data.scored_count + '</div><div class="metric-detail">日 K 满足周期门槛</div></div>' +
     '<div class="metric-card"><div class="metric-label">入选观察</div><div class="metric-value up">' + data.selected_count + '</div><div class="metric-detail">得分 ≥ ' + fmt(SCREENER_META.pass_score || 60, 0) + ' 且在前 ' + (data.top_n || 5) + ' 名</div></div>' +
     '<div class="metric-card"><div class="metric-label">数据缺口</div><div class="metric-value">' + gaps.length + '</div><div class="metric-detail">缺失项不补造</div></div>' +
@@ -876,6 +877,10 @@ async function dbUpdateKline() {
 
 function renderBacktest(data) {
   var html = '<div class="card"><h2>回测结果</h2>';
+  if (data.pool) {
+    html += '<div class="notice">默认股票池：' + esc(data.pool.path) + '（' + esc(data.pool.horizon) +
+      ' · ' + fmt(data.pool.count, 0) + ' 只 · 数据时点 ' + esc(data.pool.as_of || '缺失') + '）</div>';
+  }
   var m = data.metrics || null;
   if (data.in_sample && data.out_of_sample) {
     html += '<div class="grid two">';

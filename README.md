@@ -150,7 +150,7 @@ Provider 必须声明 `quality` 契约（仅 `primary` / `secondary`），提交
 - **入选观察**：得分 ≥ 60 且排进前 N 名才标 ★；未达标者仍展示在排序表中，仅作规则排序参考。中长线若没有带出处的基本面数据，评分仅基于价格序列。
 - **离线用法**：`--skills stock_screener` 时把 `numbers.screener` 设为 `{horizon, top_n, candidates}`，每个候选含 `symbol`、`bars`（`date/open/close/high/low/volume/amount` 升序数组）、`source`、`as_of`、`quality`，可选 `quote` 与 `fundamentals`（每项也必须自带 `value/source/as_of/quality`）。
 
-Web 工作台提供「三周期选股」页签，可切换周期查看因子口径、粘贴候选代码与可选基本面 JSON，并展开每个因子的观测值与出处。
+Web 工作台提供「三周期选股」页签，可切换周期查看因子口径、粘贴候选代码与可选基本面 JSON，并展开每个因子的观测值与出处。候选代码留空时，CLI `screen` 与 Web 选股页默认读取 `out/pool/pool_<周期>_*.json` 股票池（由 `scripts/build_pool.py` 生成），池的路径、周期与数据时点随结果返回；找不到对应周期会明确报错，不静默换成全市场。
 
 ### 资深交易员规则
 
@@ -242,7 +242,8 @@ python3 -m openalpha.cli db check && python3 -m openalpha.cli db vacuum
 - **告警到计划编排**：`orchestration.py` 把告警转成待人工确认的复核草案。退出类告警只做退出复核，不生成入场计划；方向、价位、逻辑仍由人填写。默认只预演、不提交；自动提交需同时打开 `auto_submit` 与 `acknowledge_auto_submit`，并满足券商闸门自身的确认短语。
 
 ```bash
-python3 -m openalpha.cli backtest --symbols 000858 --limit 280 --initial-cash 200000 --train-test
+python3 -m openalpha.cli backtest --limit 280 --initial-cash 200000 --train-test  # 默认用 out/pool 股票池
+python3 -m openalpha.cli backtest --symbols 000858 --limit 280 --initial-cash 200000 --train-test  # 显式指定
 python3 -m openalpha.cli risk --positions positions.json
 python3 -m openalpha.cli alert-plan --alerts alerts.json
 # 从 provider 取真实基本面喂给中长线选股（PE/PB 需另行提供）
@@ -305,7 +306,7 @@ docs/                # 架构、插件指南、数据规范
 
 ## 路线图
 
-见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.16.1（P0 + P1 + 七项内置技能 + 反馈自动同步 + 本地一体化工作台 + 资深交易员规则 + 常驻监控与受控下单 + 真实行情联动 + 展示层重构 + 三周期选股 + 本地数据库 + 本机行情入库 + 行情增量更新 + 进阶分析与验证闭环）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、七个内置技能、反馈 issue 自动同步、A 股行情与日 K provider、本地组合、数据源健康看板、14 类常驻监控告警与默认纸面的券商下单适配层均可用；监控与下单已接入东方财富真实行情，取价证据进入风控检查与审计链，真实数据演练记录见 [reports/live-trade-2026-11-27.md](reports/live-trade-2026-11-27.md)。新增超短线 / 短线 / 中长线三周期选股：候选池显式输入、真实日 K 驱动、逐因子证据链、缺因子重新归一化权重，CLI `screen` 与 Web 页签均可运行；未取得带出处的基本面数据时中长线只按价格序列排序并标为部分置信度。社区评测数据集与更丰富市场的数据源仍在共建。技能默认不启用，用 `--skills all` 或注册接口开启。真实券商下单接口需调用方自行注入持牌券商官方客户端，本仓库不内置任何券商协议或密钥，也从未发送真实资金委托。展示层已重构为分组侧边导航、Hero 总览、KPI 与能力矩阵、数据链路图、快速入口、可滚动表格、加载态与 Toast 反馈，并保留红涨绿跌与固定免责声明。新增标准库 SQLite 本地数据库：15 张表 + 4 个只读视图统一归档报告、证据链、行情、日 K、选股、告警、订单审计、反馈、组合与健康快照，`db` CLI 与 Web「本地数据库」页签支持幂等导入既有台账、只读 SQL 查询、全库导出与完整性检查；既有 JSON/JSONL 台账保持原样，导入只读不改动源文件，行情证据始终保留来源、时点与等级。新增本机行情入库：`db import-kline` 把 `~/.openclaw/workspace/quant/data` 的 parquet 日 K 经去重 catalog 批量写入 `kline_bars`，实测导入 488.7 万行 / 5478 个代码（2022-01-04 ~ 2026-11-27）约 55 秒，重复导入新增 0 行；代码统一为 `sh/sz/bj` 前缀，`db normalize-kline` 可把历史裸 6 位代码合并为带前缀形式，`v_kline_coverage` 直接查看每个标的的覆盖区间与根数。新增行情增量更新：`openalpha market-update` 一条命令完成「抓最新日 K → 合并 `full_kline_live.parquet` → 重建 catalog → 增量入库」，默认用东方财富前复权日 K（自带真实成交额）、腾讯 qfq 作备用源；只覆盖本机已收录标的，抓取失败或返回空只记缺口、不回退旧价，写盘原子替换；入库默认回退 30 天窗口以 `REPLACE` 修正前复权重算的历史价，`--full` 全量重导；Web「本地数据库」页签的「更新行情」按钮走同一实现，后台线程执行并轮询进度。补齐进阶分析闭环：东方财富 F10 基本面与个股资金流 provider（逐条证据链、同期缺失写缺口）、事件驱动回测（T+1 / 整手 / 佣金 / 印花税 / 滑点，逐日截断信号避免未来函数，样本内外切分直接对接过拟合审计）、组合风险模型（相关矩阵 / 历史与参数法 VaR/CVaR / Beta / HHI / 风险贡献）、告警到计划编排（告警不构成买入信号，默认只预演，自动提交需双闸门），并修复复盘统计中持有天数与盈亏配错的缺陷。v0.16.1 打通四处衔接：基本面输出改为带出处的对象以匹配选股契约、回测补 `return`/`observations` 以启用过拟合审计的收益衰减检查、资金流 provider 自动喂给 `capital_flow` 监控规则、回测成交从信号当日收盘推迟到 T+1 收盘以消除执行时点前视。
+见 [ROADMAP.md](ROADMAP.md)。当前版本 **v0.16.2（P0 + P1 + 七项内置技能 + 反馈自动同步 + 本地一体化工作台 + 资深交易员规则 + 常驻监控与受控下单 + 真实行情联动 + 展示层重构 + 三周期选股 + 本地数据库 + 本机行情入库 + 行情增量更新 + 进阶分析与验证闭环）**：一手公告 provider、机器可读证据链、LLM 综合器插件、时点结构化校验、证据分歧检测、来源等级契约、七个内置技能、反馈 issue 自动同步、A 股行情与日 K provider、本地组合、数据源健康看板、14 类常驻监控告警与默认纸面的券商下单适配层均可用；监控与下单已接入东方财富真实行情，取价证据进入风控检查与审计链，真实数据演练记录见 [reports/live-trade-2026-11-27.md](reports/live-trade-2026-11-27.md)。新增超短线 / 短线 / 中长线三周期选股：候选池显式输入、真实日 K 驱动、逐因子证据链、缺因子重新归一化权重，CLI `screen` 与 Web 页签均可运行；未取得带出处的基本面数据时中长线只按价格序列排序并标为部分置信度。社区评测数据集与更丰富市场的数据源仍在共建。技能默认不启用，用 `--skills all` 或注册接口开启。真实券商下单接口需调用方自行注入持牌券商官方客户端，本仓库不内置任何券商协议或密钥，也从未发送真实资金委托。展示层已重构为分组侧边导航、Hero 总览、KPI 与能力矩阵、数据链路图、快速入口、可滚动表格、加载态与 Toast 反馈，并保留红涨绿跌与固定免责声明。新增标准库 SQLite 本地数据库：15 张表 + 4 个只读视图统一归档报告、证据链、行情、日 K、选股、告警、订单审计、反馈、组合与健康快照，`db` CLI 与 Web「本地数据库」页签支持幂等导入既有台账、只读 SQL 查询、全库导出与完整性检查；既有 JSON/JSONL 台账保持原样，导入只读不改动源文件，行情证据始终保留来源、时点与等级。新增本机行情入库：`db import-kline` 把 `~/.openclaw/workspace/quant/data` 的 parquet 日 K 经去重 catalog 批量写入 `kline_bars`，实测导入 488.7 万行 / 5478 个代码（2022-01-04 ~ 2026-11-27）约 55 秒，重复导入新增 0 行；代码统一为 `sh/sz/bj` 前缀，`db normalize-kline` 可把历史裸 6 位代码合并为带前缀形式，`v_kline_coverage` 直接查看每个标的的覆盖区间与根数。新增行情增量更新：`openalpha market-update` 一条命令完成「抓最新日 K → 合并 `full_kline_live.parquet` → 重建 catalog → 增量入库」，默认用东方财富前复权日 K（自带真实成交额）、腾讯 qfq 作备用源；只覆盖本机已收录标的，抓取失败或返回空只记缺口、不回退旧价，写盘原子替换；入库默认回退 30 天窗口以 `REPLACE` 修正前复权重算的历史价，`--full` 全量重导；Web「本地数据库」页签的「更新行情」按钮走同一实现，后台线程执行并轮询进度。补齐进阶分析闭环：东方财富 F10 基本面与个股资金流 provider（逐条证据链、同期缺失写缺口）、事件驱动回测（T+1 / 整手 / 佣金 / 印花税 / 滑点，逐日截断信号避免未来函数，样本内外切分直接对接过拟合审计）、组合风险模型（相关矩阵 / 历史与参数法 VaR/CVaR / Beta / HHI / 风险贡献）、告警到计划编排（告警不构成买入信号，默认只预演，自动提交需双闸门），并修复复盘统计中持有天数与盈亏配错的缺陷。v0.16.1 打通四处衔接：基本面输出改为带出处的对象以匹配选股契约、回测补 `return`/`observations` 以启用过拟合审计的收益衰减检查、资金流 provider 自动喂给 `capital_flow` 监控规则、回测成交从信号当日收盘推迟到 T+1 收盘以消除执行时点前视。v0.16.2 新增股票池默认化：`pool.py` 读取 `out/pool/pool_<周期>_*.json`，CLI `backtest` / `screen` 与 Web `/api/backtest` / `/api/screener/run` 在未给代码时默认使用池中标的（含路径、周期、时点元数据）；`--pool` 可显式指定、`--no-pool` 禁用，找不到对应周期明确报错。
 
 ## 许可
 

@@ -217,7 +217,7 @@
               <label>日 K 数据源<select id="screener-source"><option value="eastmoney">东方财富（联网实时）</option><option value="local">本机 parquet 行情库（离线）</option></select></label>
               <label>时点截断（可选，YYYY-MM-DD）<input id="screener-as-of" placeholder="只用该日及之前的日 K"></label>
               <label class="check"><input type="checkbox" id="screener-use-quote" checked> 同时取实时快照补充证据</label>
-              <label class="wide">候选代码（逗号分隔，最多 50 只；以下为示例，可替换）<input id="screener-symbols" value="600519,000858,601318,000001,600036"></label>
+              <label class="wide">候选代码（逗号分隔，最多 50 只；留空则使用 out/pool 中对应周期的股票池）<input id="screener-symbols" value="" placeholder="留空使用默认股票池，或输入 600519,000858"></label>
               <label class="wide">基本面（可选 JSON，按代码索引；每项需 value / source / as_of / quality）<textarea wrap="off" id="screener-fundamentals" rows="4" placeholder='{"600519":{"roe":{"value":25,"source":"公司年报","as_of":"2025-12-31","quality":"primary"}}}'></textarea></label>
               <div class="wide actions"><button type="submit" class="primary">运行选股</button><span class="hint" id="screener-hint"></span></div>
             </form>
@@ -418,7 +418,7 @@
             <div class="section-head"><h2>策略回测</h2><span class="tag">事件驱动 · T+1</span></div>
             <p class="hint">用东方财富真实日 K 回放三周期选股规则。含整手、双边佣金、卖出印花税与单边滑点；样本内/外按标的自身日期切分，样本外不参与任何参数选择。回测只验证规则，不寻找最优参数。</p>
             <form id="bt-form" class="form-grid">
-              <label>代码（逗号分隔，最多 10 只）<input id="bt-symbols" value="000858,601318" required></label>
+              <label>代码（逗号分隔，最多 20 只；留空则使用股票池）<input id="bt-symbols" value="" placeholder="留空使用默认股票池"></label>
               <label>每只日 K 根数<input id="bt-limit" type="number" min="80" max="500" value="280"></label>
               <label>周期<select id="bt-horizon"><option value="short">短线</option><option value="ultra_short">超短线</option><option value="medium_long">中长线</option></select></label>
               <label>入选阈值（分）<input id="bt-threshold" type="number" min="0" max="100" value="60"></label>

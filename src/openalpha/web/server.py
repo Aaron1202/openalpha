@@ -26,6 +26,7 @@ from .. import (
     market_data,
     monitor,
     orchestration,
+    pool,
     portfolio_risk,
     screener,
     trading,
@@ -200,6 +201,7 @@ class WebApp:
     # ---------- 进阶分析 ----------
     def _backtest(self, payload: dict[str, Any]) -> dict[str, Any]:
         bars = payload.get("bars")
+        pool_meta: dict[str, Any] | None = None
         if not isinstance(bars, dict) or not bars:
             raw = payload.get("symbols") or []
             if isinstance(raw, str):
@@ -208,10 +210,20 @@ class WebApp:
                 symbols = [str(part).strip() for part in raw if str(part).strip()]
             else:
                 raise ValueError("symbols 必须是字符串或数组")
+            if not symbols and not payload.get("no_pool"):
+                try:
+                    default_symbols, pool_meta = pool.default_symbols(
+                        str(payload.get("horizon") or "short"),
+                        root=self.root,
+                        path=payload.get("pool"),
+                    )
+                    symbols = default_symbols
+                except (pool.PoolUnavailable, ValueError) as exc:
+                    raise ValueError(f"股票池读取失败：{exc}") from exc
             if not symbols:
-                raise ValueError("请提供 symbols 或 bars")
-            if len(symbols) > 10:
-                raise ValueError("工作台回测最多 10 只标的，CLI 无此限制")
+                raise ValueError("请提供 symbols、bars，或使用默认股票池")
+            if len(symbols) > 20:
+                raise ValueError("工作台回测最多 20 只标的，CLI 无此限制")
             bars = {}
             for symbol in symbols:
                 series = self.kline_provider.fetch_series(symbol, limit=int(payload.get("limit") or 300))
@@ -234,14 +246,18 @@ class WebApp:
             "max_position_pct": float(payload.get("max_position_pct") or 20.0),
         }
         if payload.get("train_test"):
-            return backtest.run_train_test(
+            result = backtest.run_train_test(
                 bars,
                 signals,
                 config=config,
                 train_ratio=float(payload.get("train_ratio") or 0.7),
                 trials=int(payload.get("trials") or 1),
             )
-        return backtest.run_backtest(bars, signals, config).to_dict()
+        else:
+            result = backtest.run_backtest(bars, signals, config).to_dict()
+        if pool_meta:
+            result["pool"] = pool_meta
+        return result
 
     def _portfolio_risk(self, payload: dict[str, Any]) -> dict[str, Any]:
         positions = payload.get("positions")
@@ -729,6 +745,16 @@ class WebApp:
             raise ValueError(
                 f"未知选股周期 {horizon!r}；可选：{', '.join(screener.HORIZON_ORDER)}"
             )
+        symbols_payload = payload.get("symbols")
+        pool_meta: dict[str, Any] | None = None
+        if not symbols_payload and not payload.get("no_pool"):
+            try:
+                default_symbols, pool_meta = pool.default_symbols(
+                    horizon, root=self.root, path=payload.get("pool")
+                )
+                symbols_payload = default_symbols
+            except (pool.PoolUnavailable, ValueError) as exc:
+                raise ValueError(f"股票池读取失败：{exc}") from exc
         use_quote = payload.get("use_quote", True)
         if not isinstance(use_quote, bool):
             raise ValueError("use_quote 必须是 true/false")
@@ -755,7 +781,7 @@ class WebApp:
 
             provider = LocalKlineProvider(self.local_data_root)
             candidates, gaps, sources = screener.collect(
-                payload.get("symbols"),
+                symbols_payload,
                 kline_provider=provider,
                 quote_provider=None,  # 离线库只有日 K，不混实时快照
                 kline_limit=kline_limit,
@@ -764,7 +790,7 @@ class WebApp:
             )
         else:
             candidates, gaps, sources = screener.collect(
-                payload.get("symbols"),
+                symbols_payload,
                 kline_provider=self.kline_provider,
                 quote_provider=self.quote_provider if use_quote else None,
                 kline_limit=kline_limit,
@@ -830,7 +856,10 @@ class WebApp:
             self.health.record(
                 "eastmoney_kline", ok=False, detail=gaps[0], latency_ms=elapsed
             )
-        return outcome.to_dict()
+        result = outcome.to_dict()
+        if pool_meta:
+            result["pool"] = pool_meta
+        return result
 
     @staticmethod
     def _trading_label(capability: str) -> str:

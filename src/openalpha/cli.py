@@ -10,7 +10,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Sequence
 
-from . import broker, database, monitor, screener
+from . import broker, database, monitor, pool, screener
 from .agent import ResearchAgent, create_default_registry
 from .analysis import render_json, render_markdown
 from .calendar import CNTradingCalendar
@@ -146,9 +146,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="三周期选股：接真实日 K / 快照做规则化排序（不内置股票池）",
     )
     screen.add_argument(
-        "--symbols", required=True,
-        help="候选 A 股代码，逗号分隔字符串或 JSON 数组，如 600519,000858",
+        "--symbols",
+        help="候选 A 股代码，逗号分隔字符串或 JSON 数组；缺省时从 out/pool 股票池读取",
     )
+    screen.add_argument("--pool", help="显式指定股票池 JSON 路径（默认按 --horizon 选最新池）")
+    screen.add_argument("--no-pool", action="store_true", help="禁用股票池默认，必须提供 --symbols")
     screen.add_argument(
         "--horizon", choices=list(screener.HORIZON_ORDER), default="short",
         help="持仓周期：ultra_short 超短线 / short 短线 / medium_long 中长线",
@@ -272,7 +274,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # 回测：事件驱动，T+1 / 整手 / 成本 / 样本外
     bt = sub.add_parser("backtest", help="事件驱动回测：T+1、整手、交易成本与样本外验证")
-    bt.add_argument("--symbols", help="代码列表（逗号分隔），从本地 parquet 行情库取日 K")
+    bt.add_argument("--symbols", help="代码列表（逗号分隔）；缺省时从 out/pool 股票池读取")
+    bt.add_argument("--pool", help="显式指定股票池 JSON 路径（默认按 --horizon 选最新池）")
+    bt.add_argument("--no-pool", action="store_true", help="禁用股票池默认，必须提供 --symbols 或 --bars")
     bt.add_argument("--bars", help="日 K JSON 文件：{代码: [bar, ...]}")
     bt.add_argument("--signals", help="外部策略信号 JSON 文件：{代码: [bool, ...]}")
     bt.add_argument("--data-root", help="本地行情根目录")
@@ -654,10 +658,19 @@ def _run_backtest(args: argparse.Namespace) -> int:
 
     try:
         bars = _load_json_arg(args.bars, "--bars")
+        pool_meta: dict[str, Any] | None = None
         if bars is None:
             symbols = [part for part in str(args.symbols or "").replace("，", ",").split(",") if part.strip()]
+            if not symbols and not args.no_pool:
+                try:
+                    symbols, pool_meta = pool.default_symbols(
+                        args.horizon, path=args.pool
+                    )
+                except (pool.PoolUnavailable, ValueError) as exc:
+                    print(f"股票池读取失败：{exc}")
+                    return 2
             if not symbols:
-                print("请提供 --symbols 或 --bars")
+                print("请提供 --symbols 或 --bars（或使用默认股票池）")
                 return 2
             provider = LocalKlineProvider(args.data_root)
             bars = {}
@@ -695,8 +708,12 @@ def _run_backtest(args: argparse.Namespace) -> int:
         return 2
 
     if args.json:
+        if pool_meta:
+            result["pool"] = pool_meta
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
+    if pool_meta:
+        print(pool.describe_pool(pool_meta))
     if args.train_test:
         print(
             f"样本内/外切分：{args.train_ratio:.0%} · 试验次数 {result['trials']}（由调用方声明）"
@@ -901,6 +918,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "screen":
         try:
             raw_symbols: Any = args.symbols
+            pool_meta: dict[str, Any] | None = None
+            if (
+                raw_symbols is None or not str(raw_symbols).strip()
+            ) and not args.no_pool:
+                try:
+                    default_symbols, pool_meta = pool.default_symbols(
+                        args.horizon, path=args.pool
+                    )
+                    raw_symbols = ",".join(default_symbols)
+                    if not args.json:
+                        print(pool.describe_pool(pool_meta))
+                except (pool.PoolUnavailable, ValueError) as exc:
+                    print(f"股票池读取失败：{exc}")
+                    return 2
             if str(raw_symbols).strip().startswith("["):
                 raw_symbols = json.loads(raw_symbols)
             fundamentals = None
@@ -932,7 +963,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"输入错误：{exc}")
             return 2
         if args.json:
-            print(json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2))
+            payload = outcome.to_dict()
+            if pool_meta:
+                payload["pool"] = pool_meta
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
             return 0
         spec = screener.HORIZONS[args.horizon]
         print(f"OpenAlpha 三周期选股 · {spec['label']}（{spec['holding_period']}）")
