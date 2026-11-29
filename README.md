@@ -24,6 +24,8 @@
 
 ## 快速开始
 
+> 完整使用手册见 **[docs/USAGE.md](docs/USAGE.md)**：安装与环境、16 个 CLI 命令详解、Web 工作台 API、数据体系、选股回测、监控交易、工作流配方与排错。
+
 ```bash
 python3 -m pip install -e .            # 安装（无第三方运行时依赖）
 PYTHONPATH=src python3 examples/demo.py  # 离线演示
@@ -295,7 +297,7 @@ src/openalpha/
 scripts/             # 来源等级静态契约检查
 data/feedback.jsonl  # 由 issue 自动同步的反馈台账（可提交）
 .github/             # issue 模板、PR 模板、CI、反馈同步工作流
-docs/                # 架构、插件指南、数据规范
+docs/                # 架构、插件指南、数据规范、使用手册（USAGE.md）
 ```
 
 ## 如何参与
