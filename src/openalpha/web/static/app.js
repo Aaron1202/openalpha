@@ -117,7 +117,8 @@ var ICONS = {
   broker: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h9m-3.5-3.5L16 12l-3.5 3.5"/>',
   market: '<path d="M3 17l5-5 4 3 6-8"/><path d="M3 21h18"/>',
   screener: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
-  database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/>'
+  database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/>',
+  advanced: '<path d="M4 19V9m5 10V5m5 14v-7m5 7V8"/><path d="M2 21h20"/>'
 };
 
 var PAGES = {
@@ -131,7 +132,8 @@ var PAGES = {
   broker: ['交易与执行 / 券商下单', '券商下单', '预演 → 显式确认 → 适配器三段风控；默认纸面撮合，不发送真实资金委托。'],
   health: ['系统与协作 / 数据源健康', '数据源健康', '记录本进程最近一次真实调用的状态、耗时与失败原因，重启后重置。'],
   feedback: ['系统与协作 / 反馈闭环', '反馈闭环', '结构化反馈台账、issue 正文导出与状态标签同步，供社区共建。'],
-  database: ['系统与协作 / 本地数据库', '本地数据库', '标准库 SQLite 统一归档本机数据，支持只读 SQL 查询、幂等导入与全库导出。']
+  database: ['系统与协作 / 本地数据库', '本地数据库', '标准库 SQLite 统一归档本机数据，支持只读 SQL 查询、幂等导入与全库导出。'],
+  advanced: ['交易与执行 / 进阶分析', '进阶分析', '事件驱动回测、组合风险模型与告警编排：验证规则、量化风险，但绝不把告警当成买入信号。']
 };
 
 function activateTab(name, writeHash) {
@@ -166,7 +168,8 @@ var QUICK_LINKS = [
   { tab: 'market', title: '行情与组合', desc: '实时取价与本地持仓', icon: 'market' },
   { tab: 'health', title: '数据源健康', desc: '调用状态与失败原因', icon: 'health' },
   { tab: 'feedback', title: '反馈闭环', desc: '台账与 issue 同步', icon: 'feedback' },
-  { tab: 'database', title: '本地数据库', desc: 'SQLite 归档与只读 SQL', icon: 'database' }
+  { tab: 'database', title: '本地数据库', desc: 'SQLite 归档与只读 SQL', icon: 'database' },
+  { tab: 'advanced', title: '进阶分析', desc: '回测 · 组合风险 · 编排', icon: 'advanced' }
 ];
 
 async function api(path, options) {
@@ -871,6 +874,89 @@ async function dbUpdateKline() {
   }
 }
 
+function renderBacktest(data) {
+  var html = '<div class="card"><h2>回测结果</h2>';
+  var m = data.metrics || null;
+  if (data.in_sample && data.out_of_sample) {
+    html += '<div class="grid two">';
+    [['样本内', data.in_sample], ['样本外', data.out_of_sample]].forEach(function (pair) {
+      var s = pair[1] || {};
+      html += '<div class="metric-card"><div class="metric-label">' + esc(pair[0]) +
+        '</div><div class="metric-value">' + fmt(s.total_return_pct, 2) + '%</div>' +
+        '<div class="metric-detail">夏普 ' + fmt(s.sharpe, 2) + ' · 回撤 ' + fmt(s.max_drawdown_pct, 2) +
+        '% · 平仓 ' + fmt(s.trade_count, 0) + ' 次</div></div>';
+    });
+    html += '</div><p class="hint">样本外区间未参与参数选择；测试次数 ' +
+      fmt(data.trials, 0) + ' 由调用方声明，未做参数寻优。</p>';
+  } else if (m) {
+    html += '<div class="grid cards">' +
+      '<div class="metric-card"><div class="metric-label">总收益</div><div class="metric-value">' +
+      fmt(m.total_return_pct, 2) + '%</div><div class="metric-detail">年化 ' + fmt(m.annual_return_pct, 2) + '%</div></div>' +
+      '<div class="metric-card"><div class="metric-label">夏普 / 回撤</div><div class="metric-value">' +
+      fmt(m.sharpe, 2) + '</div><div class="metric-detail">最大回撤 ' + fmt(m.max_drawdown_pct, 2) + '%</div></div>' +
+      '<div class="metric-card"><div class="metric-label">成交 / 平仓</div><div class="metric-value">' +
+      fmt((data.trades || []).length, 0) + '</div><div class="metric-detail">平仓 ' + fmt(m.trade_count, 0) +
+      ' 次 · 胜率 ' + (m.win_rate_pct == null ? '—' : fmt(m.win_rate_pct, 1) + '%') + '</div></div>' +
+      '<div class="metric-card"><div class="metric-label">交易成本</div><div class="metric-value">' +
+      fmt(m.cost_total, 2) + '</div><div class="metric-detail">含佣金 / 印花税 / 滑点</div></div></div>';
+  }
+  html += listBlock('数据缺口', data.gaps) +
+    '<p class="disclaimer-text">' + esc(data.disclaimer || '') + '</p></div>';
+  setHTML('bt-result', html);
+}
+
+function renderRisk(data) {
+  var html = '<div class="card"><h2>组合风险</h2>';
+  html += '<div class="grid cards">' +
+    '<div class="metric-card"><div class="metric-label">年化波动</div><div class="metric-value">' +
+    fmt(data.annual_volatility_pct, 2) + '%</div><div class="metric-detail">' + fmt(data.observations, 0) + ' 个观测</div></div>' +
+    '<div class="metric-card"><div class="metric-label">历史 VaR / CVaR</div><div class="metric-value">' +
+    fmt(data.var_historical_pct, 2) + '%</div><div class="metric-detail">' + fmt(data.confidence * 100, 0) +
+    '% 置信 · CVaR ' + fmt(data.cvar_historical_pct, 2) + '%</div></div>' +
+    '<div class="metric-card"><div class="metric-label">参数法 VaR</div><div class="metric-value">' +
+    fmt(data.var_parametric_pct, 2) + '%</div><div class="metric-detail">正态假设，仅作对照</div></div>' +
+    '<div class="metric-card"><div class="metric-label">集中度 HHI</div><div class="metric-value">' +
+    fmt(data.hhi_concentration, 0) + '</div><div class="metric-detail">分散化比率 ' +
+    fmt(data.diversification_ratio, 2) + ' · Beta ' + (data.beta == null ? '—' : fmt(data.beta, 2)) + '</div></div></div>';
+  var matrix = data.correlation_matrix || {};
+  var codes = Object.keys(matrix);
+  if (codes.length) {
+    html += '<h3>相关系数矩阵</h3><table><thead><tr><th>代码</th>' +
+      codes.map(function (c) { return '<th>' + esc(c) + '</th>'; }).join('') + '</tr></thead><tbody>';
+    codes.forEach(function (left) {
+      html += '<tr><td>' + esc(left) + '</td>' + codes.map(function (right) {
+        var v = matrix[left][right];
+        return '<td>' + (v == null ? '—' : fmt(v, 2)) + '</td>';
+      }).join('') + '</tr>';
+    });
+    html += '</tbody></table>';
+  }
+  html += listBlock('数据缺口', data.gaps) +
+    '<p class="disclaimer-text">' + esc(data.disclaimer || '') + '</p></div>';
+  setHTML('rk-result', html);
+}
+
+function renderAlertPlan(data) {
+  var html = '<div class="card"><h2>编排结果</h2>';
+  html += '<div class="notice">共 ' + fmt((data.drafts || []).length, 0) + ' 条草案 · ' +
+    '风控预演 ' + fmt((data.previews || []).length, 0) + ' 次 · 提交 ' +
+    fmt((data.submissions || []).length, 0) + ' 次（工作台强制纸面）</div>';
+  html += '<table><thead><tr><th>告警</th><th>代码</th><th>意图</th><th>决策</th><th>缺字段</th></tr></thead><tbody>';
+  (data.drafts || []).forEach(function (d) {
+    html += '<tr><td>' + esc(d.alert_id || '—') + '</td><td>' + esc(d.symbol) +
+      '</td><td>' + esc(d.intent_label) + '</td><td>' + esc(d.decision) +
+      '</td><td>' + fmt((d.missing_fields || []).length, 0) + '</td></tr>';
+  });
+  html += '</tbody></table>';
+  (data.previews || []).forEach(function (p) {
+    html += '<div class="notice">' + esc(p.symbol) + ' 预演：' +
+      (p.approved ? '通过' : '拒绝 · ' + esc((p.blocks || []).join('；'))) + '</div>';
+  });
+  html += listBlock('数据缺口', data.gaps) +
+    '<p class="disclaimer-text">' + esc(data.disclaimer || '') + '</p></div>';
+  setHTML('ap-result', html);
+}
+
 async function loadOverview() {
   try {
     var data = await api('/api/overview');
@@ -1231,6 +1317,43 @@ function bindEvents() {
   $('db-refresh').addEventListener('click', async function () {
     await loadDbStatus();
     await loadDbEvents();
+  });
+  $('bt-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    try {
+      setHTML('bt-result', loadingHTML('正在回放真实日 K（可能数十秒）…'));
+      var payload = {
+        symbols: $('bt-symbols').value,
+        limit: Number($('bt-limit').value || 280),
+        horizon: $('bt-horizon').value,
+        threshold: Number($('bt-threshold').value || 60),
+        initial_cash: Number($('bt-cash').value || 100000),
+        train_test: $('bt-train-test').checked
+      };
+      renderBacktest(await api('/api/backtest', { method: 'POST', body: JSON.stringify(payload) }));
+      toast('回测完成');
+    } catch (err) { showError('bt-result', err); }
+  });
+  $('rk-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    try {
+      setHTML('rk-result', loadingHTML('正在计算组合风险…'));
+      var payload = {
+        positions: JSON.parse($('rk-positions').value),
+        confidence: Number($('rk-confidence').value)
+      };
+      renderRisk(await api('/api/portfolio-risk', { method: 'POST', body: JSON.stringify(payload) }));
+      toast('风险计算完成');
+    } catch (err) { showError('rk-result', err); }
+  });
+  $('ap-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    try {
+      setHTML('ap-result', loadingHTML('正在生成复核草案…'));
+      var payload = { alerts: JSON.parse($('ap-alerts').value) };
+      renderAlertPlan(await api('/api/alert-plan', { method: 'POST', body: JSON.stringify(payload) }));
+      toast('草案已生成');
+    } catch (err) { showError('ap-result', err); }
   });
   $('db-update-kline').addEventListener('click', dbUpdateKline);
   $('db-import').addEventListener('click', function () { dbAction('/api/db/import', '导入既有本地台账'); });

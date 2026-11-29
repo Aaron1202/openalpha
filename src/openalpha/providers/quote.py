@@ -43,6 +43,10 @@ def secid_for(ticker: str, market: str | None = None) -> str:
     （``000001`` 在沪市是上证指数、在深市是平安银行）。
     """
     code = str(ticker or "").strip().upper()
+    # sh600519 / sz000001 这类前缀写法直接决定市场，避免 000001 指数/个股歧义
+    if market is None and code.startswith(("SH", "SZ", "BJ")) and len(code) == 8:
+        market = code[:2].lower()
+        code = code[2:]
     for suffix in (".SH", ".SS", ".SZ", ".BJ"):
         if code.endswith(suffix):
             code = code[: -len(suffix)]

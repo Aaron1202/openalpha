@@ -52,6 +52,9 @@
           <button class="tab" data-tab="broker" role="tab">
             <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h9m-3.5-3.5L16 12l-3.5 3.5"/></svg><span>券商下单</span>
           </button>
+          <button class="tab" data-tab="advanced" role="tab">
+            <svg viewBox="0 0 24 24"><path d="M4 19V9m5 10V5m5 14v-7m5 7V8"/><path d="M2 21h20"/></svg><span>进阶分析</span>
+          </button>
         </div>
         <div class="nav-group">
           <div class="nav-label">系统与协作</div>
@@ -407,6 +410,46 @@
             <div id="feedback-list" class="result"></div>
           </div>
           <div id="issue-body-result" class="result"></div>
+        </section>
+
+        <!-- 进阶分析 -->
+        <section class="panel" id="tab-advanced">
+          <div class="card">
+            <div class="section-head"><h2>策略回测</h2><span class="tag">事件驱动 · T+1</span></div>
+            <p class="hint">用东方财富真实日 K 回放三周期选股规则。含整手、双边佣金、卖出印花税与单边滑点；样本内/外按标的自身日期切分，样本外不参与任何参数选择。回测只验证规则，不寻找最优参数。</p>
+            <form id="bt-form" class="form-grid">
+              <label>代码（逗号分隔，最多 10 只）<input id="bt-symbols" value="000858,601318" required></label>
+              <label>每只日 K 根数<input id="bt-limit" type="number" min="80" max="500" value="280"></label>
+              <label>周期<select id="bt-horizon"><option value="short">短线</option><option value="ultra_short">超短线</option><option value="medium_long">中长线</option></select></label>
+              <label>入选阈值（分）<input id="bt-threshold" type="number" min="0" max="100" value="60"></label>
+              <label>初始资金（元）<input id="bt-cash" type="number" min="10000" value="200000"></label>
+              <label class="check"><input id="bt-train-test" type="checkbox" checked> 输出样本内/外审计结构</label>
+              <div class="wide actions"><button type="submit" class="primary">运行回测</button></div>
+            </form>
+            <div id="bt-result" class="result"></div>
+          </div>
+
+          <div class="grid two">
+            <div class="card">
+              <h2>组合风险</h2>
+              <p class="hint">输入每只标的的权重与逐日收益序列（小数，如 0.01 代表 +1%）。所有序列必须等长，不补零对齐。</p>
+              <form id="rk-form" class="form-grid">
+                <label class="wide">持仓 JSON（代码 → weight_pct / returns）<textarea id="rk-positions" wrap="off" rows="8">{"600519":{"weight_pct":60,"returns":[0.01,-0.02,0.015,-0.005,0.008,-0.012,0.02,-0.01,0.005,0.011,-0.008,0.014,0.003,-0.006,0.009,-0.015,0.012,0.004,-0.011,0.018,0.002,-0.009,0.013,-0.004,0.007]},"000858":{"weight_pct":40,"returns":[0.008,-0.015,0.012,-0.003,0.006,-0.009,0.017,-0.008,0.004,0.009,-0.006,0.011,0.002,-0.005,0.007,-0.012,0.01,0.003,-0.009,0.015,0.001,-0.007,0.011,-0.003,0.006]}}</textarea></label>
+                <label>置信度<select id="rk-confidence"><option value="0.95">95%</option><option value="0.90">90%</option><option value="0.99">99%</option></select></label>
+                <div class="actions"><button type="submit" class="primary">计算风险</button></div>
+              </form>
+              <div id="rk-result" class="result"></div>
+            </div>
+            <div class="card">
+              <h2>告警到计划</h2>
+              <p class="hint">告警只生成待人工确认的复核草案，不构成买入信号。退出类告警只做退出复核，不生成入场计划。工作台强制纸面，不会发送真实资金委托。</p>
+              <form id="ap-form" class="form-grid">
+                <label class="wide">告警数组 JSON<textarea id="ap-alerts" wrap="off" rows="8">[{"id":"a1","symbol":"600519","kind":"day_change","value":4.2},{"id":"a2","symbol":"000858","kind":"cost_stop_loss","value":-8}]</textarea></label>
+                <div class="actions"><button type="submit" class="primary">生成复核草案</button></div>
+              </form>
+              <div id="ap-result" class="result"></div>
+            </div>
+          </div>
         </section>
 
         <!-- 本地数据库 -->

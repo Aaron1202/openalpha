@@ -18,7 +18,18 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .. import __version__, broker, database, market_data, monitor, screener, trading
+from .. import (
+    __version__,
+    backtest,
+    broker,
+    database,
+    market_data,
+    monitor,
+    orchestration,
+    portfolio_risk,
+    screener,
+    trading,
+)
 from ..agent import ResearchAgent, create_default_registry
 from ..database import LocalDatabase
 from ..feedback import Feedback, FeedbackStore, render_issue, sync_issue
@@ -185,6 +196,84 @@ class WebApp:
 
         threading.Thread(target=run, name="openalpha-market-update", daemon=True).start()
         return {"started": True, "job": self._market_job_snapshot()}
+
+    # ---------- 进阶分析 ----------
+    def _backtest(self, payload: dict[str, Any]) -> dict[str, Any]:
+        bars = payload.get("bars")
+        if not isinstance(bars, dict) or not bars:
+            raw = payload.get("symbols") or []
+            if isinstance(raw, str):
+                symbols = [part for part in raw.replace("，", ",").split(",") if part.strip()]
+            elif isinstance(raw, list):
+                symbols = [str(part).strip() for part in raw if str(part).strip()]
+            else:
+                raise ValueError("symbols 必须是字符串或数组")
+            if not symbols:
+                raise ValueError("请提供 symbols 或 bars")
+            if len(symbols) > 10:
+                raise ValueError("工作台回测最多 10 只标的，CLI 无此限制")
+            bars = {}
+            for symbol in symbols:
+                series = self.kline_provider.fetch_series(symbol, limit=int(payload.get("limit") or 300))
+                if not series:
+                    raise ValueError(f"行情源没有 {symbol} 的日 K")
+                bars[symbol] = series
+
+        signals = payload.get("signals")
+        if not isinstance(signals, dict):
+            if str(payload.get("strategy") or "screener") != "screener":
+                raise ValueError("外部策略必须提供 signals")
+            horizon = str(payload.get("horizon") or "short")
+            threshold = float(payload.get("threshold") or screener.PASS_SCORE)
+            signals = {
+                code: backtest.screener_signals(series, horizon, threshold)
+                for code, series in bars.items()
+            }
+        config = {
+            "initial_cash": float(payload.get("initial_cash") or 100000.0),
+            "max_position_pct": float(payload.get("max_position_pct") or 20.0),
+        }
+        if payload.get("train_test"):
+            return backtest.run_train_test(
+                bars,
+                signals,
+                config=config,
+                train_ratio=float(payload.get("train_ratio") or 0.7),
+                trials=int(payload.get("trials") or 1),
+            )
+        return backtest.run_backtest(bars, signals, config).to_dict()
+
+    def _portfolio_risk(self, payload: dict[str, Any]) -> dict[str, Any]:
+        positions = payload.get("positions")
+        if not isinstance(positions, dict) or not positions:
+            raise ValueError("positions 必须是以代码为键的对象")
+        return portfolio_risk.portfolio_risk(
+            positions,
+            benchmark=payload.get("benchmark"),
+            confidence=float(payload.get("confidence") or 0.95),
+        )
+
+    def _alert_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
+        alerts = payload.get("alerts")
+        if not isinstance(alerts, list) or not alerts:
+            raise ValueError("alerts 必须是非空数组")
+        # 工作台强制纸面：即使调用方传 auto_submit，也不会触达真实券商
+        guard = broker.TradeGuard(
+            broker.PaperBroker(),
+            {
+                "account_equity": float(payload.get("account_equity") or 1_000_000.0),
+                "dry_run": True,
+            },
+        )
+        return orchestration.run_workflow(
+            alerts,
+            guard=guard,
+            plans=payload.get("plans"),
+            preview_orders=payload.get("orders"),
+            auto_submit=bool(payload.get("auto_submit")),
+            confirm=str(payload.get("confirm") or broker.CONFIRM_PHRASE),
+            config={"acknowledge_auto_submit": bool(payload.get("acknowledge"))},
+        )
 
     # ---------- 通用工具 ----------
     @staticmethod
@@ -375,6 +464,12 @@ class WebApp:
                 return 202, self._market_update_start(self._body(body))
             if route == "/api/db/update-kline" and method == "GET":
                 return 200, self._market_update_status()
+            if route == "/api/backtest" and method == "POST":
+                return 200, self._backtest(self._body(body))
+            if route == "/api/portfolio-risk" and method == "POST":
+                return 200, self._portfolio_risk(self._body(body))
+            if route == "/api/alert-plan" and method == "POST":
+                return 200, self._alert_plan(self._body(body))
             if route == "/api/skills" and method == "GET":
                 return 200, {"items": sorted(self._skill_names())}
             if route == "/api/research" and method == "POST":
@@ -470,6 +565,10 @@ class WebApp:
             "真实行情价与证据链（第三方 · secondary）",
             "券商下单适配与风控闸门（默认纸面预演）",
             "实时行情与本地组合",
+            "基本面与资金流 provider（东方财富 F10 / 个股资金流）",
+            "事件驱动回测（T+1 / 整手 / 成本 / 样本外验证）",
+            "组合风险模型（相关性 / VaR / CVaR / Beta / 风险贡献）",
+            "告警到计划编排（草案 + 预演，默认不自动下单）",
             "数据源健康看板",
             "反馈 issue 闭环",
         ]

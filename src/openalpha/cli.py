@@ -270,6 +270,40 @@ def build_parser() -> argparse.ArgumentParser:
     db_norm.add_argument("--dry-run", action="store_true", help="只统计将迁移的行数，不改写")
     db_norm.add_argument("--json", action="store_true", help="输出 JSON")
 
+    # 回测：事件驱动，T+1 / 整手 / 成本 / 样本外
+    bt = sub.add_parser("backtest", help="事件驱动回测：T+1、整手、交易成本与样本外验证")
+    bt.add_argument("--symbols", help="代码列表（逗号分隔），从本地 parquet 行情库取日 K")
+    bt.add_argument("--bars", help="日 K JSON 文件：{代码: [bar, ...]}")
+    bt.add_argument("--signals", help="外部策略信号 JSON 文件：{代码: [bool, ...]}")
+    bt.add_argument("--data-root", help="本地行情根目录")
+    bt.add_argument("--strategy", choices=["screener", "external"], default="screener", help="信号来源")
+    bt.add_argument("--horizon", choices=list(screener.HORIZONS), default="short")
+    bt.add_argument("--threshold", type=float, default=screener.PASS_SCORE, help="选股评分阈值，默认 60")
+    bt.add_argument("--limit", type=int, default=300, help="每只标的取多少根日 K，默认 300")
+    bt.add_argument("--initial-cash", type=float, default=100000.0)
+    bt.add_argument("--max-position-pct", type=float, default=20.0)
+    bt.add_argument("--train-test", action="store_true", help="按 70/30 切分样本内外并输出审计结构")
+    bt.add_argument("--train-ratio", type=float, default=0.7)
+    bt.add_argument("--trials", type=int, default=1, help="显式声明的策略试验次数")
+    bt.add_argument("--json", action="store_true", help="输出完整 JSON")
+
+    # 组合风险
+    rk = sub.add_parser("risk", help="组合风险：相关性、VaR/CVaR、Beta 与风险贡献")
+    rk.add_argument("--positions", required=True, help="JSON 文件或字符串：{代码: {weight_pct, returns: [...]}}")
+    rk.add_argument("--benchmark", help="基准收益序列 JSON 文件或字符串")
+    rk.add_argument("--confidence", type=float, default=0.95, choices=[0.90, 0.95, 0.99])
+    rk.add_argument("--json", action="store_true", help="输出完整 JSON")
+
+    # 告警到计划编排
+    ap = sub.add_parser("alert-plan", help="告警到交易计划草案与风控预演（默认不自动下单）")
+    ap.add_argument("--alerts", required=True, help="告警数组 JSON 文件或字符串")
+    ap.add_argument("--plans", help="按告警 ID 索引的人工计划要素 JSON 文件")
+    ap.add_argument("--orders", help="按告警 ID 索引的订单参数 JSON 文件")
+    ap.add_argument("--auto-submit", action="store_true", help="显式允许提交（仍需双闸门与风控）")
+    ap.add_argument("--acknowledge", action="store_true", help="确认理解自动提交风险")
+    ap.add_argument("--confirm", default=broker.CONFIRM_PHRASE, help="券商闸门确认短语")
+    ap.add_argument("--json", action="store_true", help="输出完整 JSON")
+
     return parser
 
 
@@ -598,8 +632,211 @@ def _run_db(args: argparse.Namespace) -> int:
     return 2
 
 
+def _load_json_arg(raw: str | None, name: str) -> Any:
+    if raw is None:
+        return None
+    text = str(raw)
+    try:
+        return json.loads(text)  # 先按内联 JSON 解析，避免长字符串触发路径检查
+    except json.JSONDecodeError:
+        pass
+    try:
+        path = Path(text).expanduser()
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{name} 不是合法 JSON，也不是可读文件：{exc}") from exc
+    raise ValueError(f"{name} 不是合法 JSON，也不是可读文件")
+
+
+def _run_backtest(args: argparse.Namespace) -> int:
+    from . import backtest
+
+    try:
+        bars = _load_json_arg(args.bars, "--bars")
+        if bars is None:
+            symbols = [part for part in str(args.symbols or "").replace("，", ",").split(",") if part.strip()]
+            if not symbols:
+                print("请提供 --symbols 或 --bars")
+                return 2
+            provider = LocalKlineProvider(args.data_root)
+            bars = {}
+            for symbol in symbols:
+                series = provider.fetch_series(symbol, limit=args.limit)
+                if not series:
+                    print(f"本地行情库没有 {symbol} 的日 K")
+                    return 2
+                bars[str(symbol)] = series
+        if not isinstance(bars, dict) or not bars:
+            raise ValueError("--bars 必须是以代码为键的对象")
+
+        signals = _load_json_arg(args.signals, "--signals")
+        if args.strategy == "external":
+            if not isinstance(signals, dict):
+                print("外部策略必须提供 --signals JSON 文件")
+                return 2
+        else:
+            signals = {
+                code: backtest.screener_signals(series, args.horizon, args.threshold)
+                for code, series in bars.items()
+            }
+        cfg = {
+            "initial_cash": args.initial_cash,
+            "max_position_pct": args.max_position_pct,
+        }
+        if args.train_test:
+            result = backtest.run_train_test(
+                bars, signals, config=cfg, train_ratio=args.train_ratio, trials=args.trials
+            )
+        else:
+            result = backtest.run_backtest(bars, signals, cfg).to_dict()
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"回测失败：{exc}")
+        return 2
+
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    if args.train_test:
+        print(
+            f"样本内/外切分：{args.train_ratio:.0%} · 试验次数 {result['trials']}（由调用方声明）"
+        )
+        for label, key in (("样本内", "in_sample"), ("样本外", "out_of_sample")):
+            m = result[key]
+            print(
+                f"  {label}：总收益 {m.get('total_return_pct')}% · 夏普 {m.get('sharpe')} · "
+                f"最大回撤 {m.get('max_drawdown_pct')}% · 平仓 {m.get('trade_count')} 次"
+            )
+        print("可直接把上述两项交给 backtest_overfit 技能做审计（--json 获取完整结构）。")
+    else:
+        m = result["metrics"]
+        print(
+            f"回测 {m.get('trading_days')} 个交易日 · 成交 {len(result['trades'])} 笔 · "
+            f"平仓 {m.get('trade_count')} 次"
+        )
+        print(
+            f"总收益 {m.get('total_return_pct')}% · 年化 {m.get('annual_return_pct')}% · "
+            f"夏普 {m.get('sharpe')} · 最大回撤 {m.get('max_drawdown_pct')}%"
+        )
+        if m.get("win_rate_pct") is not None:
+            print(
+                f"胜率 {m['win_rate_pct']}% · 盈亏比 {m.get('payoff')} · "
+                f"总成本 ¥{m.get('cost_total')}"
+            )
+    if result.get("gaps"):
+        print("数据缺口（前 5 条）：")
+        for gap in result["gaps"][:5]:
+            print("  - " + gap)
+    print("提示：历史表现不代表未来收益；T+1 / 整手 / 佣金 / 印花税 / 滑点为方法论假设。")
+    return 0
+
+
+def _run_risk(args: argparse.Namespace) -> int:
+    from . import portfolio_risk
+
+    try:
+        positions = _load_json_arg(args.positions, "--positions")
+        benchmark = _load_json_arg(args.benchmark, "--benchmark")
+    except ValueError as exc:
+        print(f"输入错误：{exc}")
+        return 2
+    try:
+        result = portfolio_risk.portfolio_risk(
+            positions, benchmark=benchmark, confidence=args.confidence
+        )
+    except (ValueError, TypeError) as exc:
+        print(f"输入错误：{exc}")
+        return 2
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    print(
+        f"组合风险：{len(positions)} 只 · {result['observations']} 个观测 · "
+        f"权重合计 {result['total_weight_pct']}% · 置信度 {result['confidence']:.0%}"
+    )
+    print(
+        f"年化波动 {result['annual_volatility_pct']}% · "
+        f"历史 VaR {result['var_historical_pct']}% · CVaR {result['cvar_historical_pct']}% · "
+        f"参数法 VaR {result['var_parametric_pct']}%"
+    )
+    print(
+        f"Beta {result['beta'] if result['beta'] is not None else '缺失'} · "
+        f"HHI {result['hhi_concentration']} · 分散化比率 {result['diversification_ratio']}"
+    )
+    codes = list(result["correlation_matrix"])
+    if codes:
+        print("相关系数矩阵：")
+        print("  " + " ".join(f"{code:>10}" for code in codes))
+        for left in codes:
+            cells = []
+            for right in codes:
+                value = result["correlation_matrix"][left][right]
+                cells.append("     —" if value is None else f"{value:>10.2f}")
+            print(f"{left:>10} " + " ".join(cells))
+    if result["gaps"]:
+        print("数据缺口：")
+        for gap in result["gaps"][:5]:
+            print("  - " + gap)
+    print("提示：VaR 不是最大损失，极端行情下相关性上升会削弱分散化。")
+    return 0
+
+
+def _run_alert_plan(args: argparse.Namespace) -> int:
+    from . import orchestration
+
+    try:
+        alerts = _load_json_arg(args.alerts, "--alerts")
+        plans = _load_json_arg(args.plans, "--plans")
+        orders = _load_json_arg(args.orders, "--orders")
+        guard = broker.TradeGuard(
+            broker.PaperBroker(),
+            {"account_equity": 1_000_000.0, "dry_run": True},
+        )
+        result = orchestration.run_workflow(
+            alerts,
+            guard=guard,
+            plans=plans,
+            preview_orders=orders,
+            auto_submit=args.auto_submit,
+            confirm=args.confirm,
+            config={"acknowledge_auto_submit": bool(args.acknowledge)},
+        )
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"输入错误：{exc}")
+        return 2
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    print(f"编排 {len(result['drafts'])} 条告警 · auto_submit={'是' if result['auto_submit'] else '否'}")
+    for draft in result["drafts"]:
+        print(
+            f"  {draft['alert_id'] or '—'} {draft['symbol']} {draft['intent_label']} · "
+            f"{draft['decision']} · 缺字段 {len(draft['missing_fields'])}"
+        )
+    for preview in result["previews"]:
+        print(
+            f"  预演 {preview['symbol']}：{'通过' if preview['approved'] else '拒绝'} "
+            f"{'；'.join(preview['blocks'][:2])}"
+        )
+    for item in result["submissions"]:
+        print(f"  提交 {item['status']}：{item['message']}")
+    if result["gaps"]:
+        print("数据缺口：")
+        for gap in result["gaps"][:6]:
+            print("  - " + gap)
+    print("提示：告警不是买入信号；CLI 只走纸面 broker，不会发送真实资金委托。")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    if args.command == "backtest":
+        return _run_backtest(args)
+    if args.command == "risk":
+        return _run_risk(args)
+    if args.command == "alert-plan":
+        return _run_alert_plan(args)
 
     if args.command == "market-update":
         return _run_market_update(args)

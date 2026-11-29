@@ -710,7 +710,8 @@ def journal_review(config: dict[str, Any]) -> TradingOutcome:
         outcome.gaps.append("未提供交易记录：无法复盘")
         return outcome
     pnls: list[float] = []
-    holding_days: list[float] = []
+    # 按交易配对保存，避免部分交易缺 holding_days 时与 pnls 错位
+    holding_days: list[tuple[float, float]] = []
     followed = 0
     for index, trade in enumerate(trades):
         pnl = _number(trade.get("pnl"), f"trades[{index}].pnl")
@@ -718,7 +719,7 @@ def journal_review(config: dict[str, Any]) -> TradingOutcome:
         pnls.append(pnl)
         days = _number(trade.get("holding_days"), f"trades[{index}].holding_days", minimum=0, required=False)
         if days is not None:
-            holding_days.append(days)
+            holding_days.append((pnl, days))
         flag = trade.get("followed_plan")
         if flag is not None:
             followed += 1 if _boolean(flag, f"trades[{index}].followed_plan") else 0
@@ -769,16 +770,21 @@ def journal_review(config: dict[str, Any]) -> TradingOutcome:
     else:
         outcome.gaps.append("未标注是否按计划执行：无法统计纪律执行率")
     if holding_days and losses and wins:
-        avg_win_days = sum(days for days, pnl in zip(holding_days, pnls) if pnl > 0) / len(wins)
-        avg_loss_days = sum(days for days, pnl in zip(holding_days, pnls) if pnl < 0) / len(losses)
-        if avg_loss_days > avg_win_days * 1.5:
-            outcome.add(
-                "disposal_effect",
-                "处置效应提示",
-                f"亏损单平均持有 {avg_loss_days:.1f} 天，盈利单 {avg_win_days:.1f} 天",
-                "亏损单持有更久是典型纪律问题",
-                "warn",
-            )
+        win_days = [days for pnl, days in holding_days if pnl > 0]
+        loss_days = [days for pnl, days in holding_days if pnl < 0]
+        if win_days and loss_days:
+            avg_win_days = sum(win_days) / len(win_days)
+            avg_loss_days = sum(loss_days) / len(loss_days)
+            if avg_loss_days > avg_win_days * 1.5:
+                outcome.add(
+                    "disposal_effect",
+                    "处置效应提示",
+                    f"亏损单平均持有 {avg_loss_days:.1f} 天，盈利单 {avg_win_days:.1f} 天",
+                    "亏损单持有更久是典型纪律问题",
+                    "warn",
+                )
+        else:
+            outcome.gaps.append("盈利单或亏损单缺少持有天数：无法核对处置效应")
     return outcome
 
 

@@ -169,4 +169,15 @@
 - 性能修复：`stats()` 的完整性检查改为读缓存 / `quick_check`，1.43 GB 库上状态接口从 8.4s 降到 0.04s（完整 `db check` 仍做全表扫描）。
 - 真实演练：全市场 5473 只标的更新，东财源成功率高；失败集中在被限流的源上并原样记入 `failed`。新增 20 项 `tests/test_market_data.py`（解析、代码规范化、注入 fetcher 的合并/失败/原子写、覆盖写入、Web 后台任务与 CLI dry-run）。
 
+### 进阶分析与验证闭环交付记录（2026-11-29，v0.16）
+
+- 新增 `providers/fundamentals.py`：东方财富 F10 主要指标（ROE / EPS / 营业总收入 / 归母净利润），同期报告期计算同比；`to_screener_fundamentals()` 输出可直接喂给中长线选股的基本面输入。新增 `providers/flows.py`：东方财富个股资金流日线（主力 / 小单 / 中单 / 大单 / 超大单，原始单位元）。两者都逐条输出带 `source/as_of/quality` 的 Evidence，脏值与缺同期只写缺口。
+- 修复 `secid_for()` 不接受 `sh600519` 前缀写法且会把 `sh000001` 错映射为平安银行的问题：前缀显式决定市场。
+- 新增 `backtest.py`：事件驱动回测，T+1、整手、双边佣金、卖出印花税与单边滑点；`screener_signals()` 逐日截断评分避免未来函数；`run_train_test()` 输出可直接交给 `backtest_overfit` 审计的样本内外结构。回测只验证规则，不搜索参数。
+- 新增 `portfolio_risk.py`：相关矩阵、组合年化波动、历史模拟与参数法 VaR/CVaR、Beta、HHI、分散化比率与边际风险贡献；序列长度不一致直接拒绝，不补零对齐。
+- 新增 `orchestration.py`：告警 → 计划草案 → 风控预演。告警不构成买入理由；退出类告警只做退出复核；自动提交需 `auto_submit` + `acknowledge_auto_submit` 双闸门，且仍受 broker 自身确认短语约束，工作台强制纸面。
+- 修复 `trading.journal_review()` 中 `holding_days` 与 `pnls` 分开收集导致的 zip 错位（部分交易缺持有天数时把盈利单天数算到亏损单上）。
+- CLI 新增 `backtest` / `risk` / `alert-plan`；Web 新增 `/api/backtest` / `/api/portfolio-risk` / `/api/alert-plan` 与「进阶分析」页签。
+- 测试新增 `tests/test_advanced_capabilities.py` 17 项（注入 opener 的 provider 解析、回测成本与 T+1、样本外、组合风险口径、编排双闸门、复盘 bug、Web API 错误输入）。全量 315 项通过。
+
 > 想认领其中一项？直接在对应 issue 评论"认领"，或开一个 PR 草案。
