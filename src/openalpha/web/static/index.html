@@ -418,10 +418,29 @@
         <!-- 进阶分析 -->
         <section class="panel" id="tab-journal">
           <div class="card">
+            <div class="section-head"><h2>更新持仓</h2><span class="tag">补录成交 → 自动重算</span></div>
+            <p class="hint">持仓由成交按 FIFO 推导，因此「更新持仓」= 补录一笔真实成交。记录写入本地 <code>.openalpha/manual_orders.jsonl</code>，不改动券商原台账与历史成交；提交后立即重算持仓与已实现盈亏。填错可用「撤销最近一笔补录」回滚（只删本入口写入的记录）。</p>
+            <form id="jn-trade-form" class="form-grid">
+              <label>证券代码<input id="jn-trade-symbol" placeholder="600519 或 sh600519" required></label>
+              <label>方向<select id="jn-trade-side"><option value="buy">买入</option><option value="sell">卖出</option></select></label>
+              <label>数量（股）<input id="jn-trade-qty" type="number" min="1" step="100" placeholder="100" required></label>
+              <label>成交价（元）<input id="jn-trade-price" type="number" min="0" step="0.001" placeholder="1460.00" required></label>
+              <label>费用（元，可选）<input id="jn-trade-fee" type="number" min="0" step="0.01" placeholder="佣金+印花税+过户费"></label>
+              <label>成交时间（可选）<input id="jn-trade-time" placeholder="2026-11-28T14:30:00+08:00"></label>
+              <label class="wide">备注（可选）<input id="jn-trade-note" placeholder="例如：券商 App 手工下单"></label>
+              <div class="wide actions">
+                <button type="submit" class="primary">记录成交并更新持仓</button>
+                <button type="button" id="jn-trade-undo">撤销最近一笔补录</button>
+                <button type="button" id="jn-trade-mark">刷新市值（实时价）</button>
+              </div>
+            </form>
+            <div id="jn-trade-result" class="result"></div>
+          </div>
+          <div class="card">
             <div class="section-head"><h2>本地交易账本</h2><span class="tag">成交 → 持仓 → 复盘</span></div>
             <p class="hint">从券商台账（paper_fill / manual_order）按 FIFO 重建持仓与已实现盈亏。卖出超过持仓只配对可覆盖部分并记缺口；只统计已平仓交易，浮动盈亏需勾选实时行情。</p>
             <form id="jn-form" class="form-grid">
-              <label>台账路径（可选，逗号分隔）<input id="jn-ledger" placeholder="默认 .openalpha/broker_audit.jsonl"></label>
+              <label>台账路径（可选，逗号分隔）<input id="jn-ledger" placeholder="留空自动合并 .openalpha 下已有台账"></label>
               <label class="check"><input type="checkbox" id="jn-mark"> 接真实行情计算浮动盈亏</label>
               <label>止盈阈值（%）<input id="jn-take-profit" type="number" min="0" step="0.5" value="8"></label>
               <label>止损阈值（%）<input id="jn-stop-loss" type="number" min="0" step="0.5" value="5"></label>

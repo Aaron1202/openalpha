@@ -210,4 +210,14 @@
 - 真实演练：合成台账验证 FIFO 加权成本（10.3333）、部分卖出、超卖缺口、`dry_run` 排除；`watch` 生成 4 条规则后被 `monitor --config` 直接接受。
 - 测试新增 `tests/test_journal.py` 13 项，全量 344 项通过。
 
+### 更新持仓入口交付记录（2026-11-29，v0.16.4）
+
+- 定位：持仓由成交 FIFO 推导，因此「更新持仓」实现为**补录成交**，而不是直接改写持仓数字，避免账本与持仓脱节。
+- `journal.py` 新增 `build_trade` / `append_trade` / `record_trade` / `undo_last_trade`：校验代码、方向、数量、价格、费用与时间；写入 `.openalpha/manual_orders.jsonl`，标记 `source=journal_ui`。
+- 费用口径对齐 MySQL 汇总：买入成本 = 数量 × 价格 + 费用；卖出按净收入（金额 − 费用）算已实现盈亏。
+- CLI 新增 `journal-add`：`--symbol/--side/--quantity/--price/--fee/--time/--note/--ledger/--undo/--json`，补录后直接打印该标的持仓与账本概览。
+- Web 新增 `POST /api/journal/trades`（补录/撤销并返回重算后的账本）；「交易复盘」页签新增「更新持仓」卡片与「撤销最近一笔补录」「刷新市值（实时价）」按钮。
+- 边界：只撤销本入口写入的记录，对账单导入的成交不受影响；重复补录会重复计持仓（账本不按金额去重）。
+- 测试新增 9 项（构建校验、费用入成本、平仓盈亏、撤销选择性、CLI 补录/撤销/缺参、Web 补录/撤销/400），全量 353 项通过。
+
 > 想认领其中一项？直接在对应 issue 评论"认领"，或开一个 PR 草案。

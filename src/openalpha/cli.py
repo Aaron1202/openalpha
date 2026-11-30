@@ -154,6 +154,21 @@ def build_parser() -> argparse.ArgumentParser:
     rv.add_argument("--live-price", action="store_true", help="附带浮动盈亏")
     rv.add_argument("--json", action="store_true", help="输出完整 JSON")
 
+    ja = sub.add_parser("journal-add", help="补录一笔成交并更新持仓（写入本地补录台账，不动券商原台账）")
+    ja.add_argument("--symbol", help="证券代码，如 600519 或 sh600519")
+    ja.add_argument("--side", choices=["buy", "sell"], help="方向：buy 买入 / sell 卖出")
+    ja.add_argument("--quantity", type=float, help="成交数量（股）")
+    ja.add_argument("--price", type=float, help="成交价")
+    ja.add_argument("--fee", type=float, default=0.0, help="费用合计（佣金+印花税+过户费等），默认 0")
+    ja.add_argument("--time", help="成交时间 ISO8601，默认当前时间")
+    ja.add_argument("--note", help="备注")
+    ja.add_argument(
+        "--ledger",
+        help=f"补录台账路径，默认 .openalpha/{journal.MANUAL_LEDGER_NAME}",
+    )
+    ja.add_argument("--undo", action="store_true", help="撤销最近一笔本入口补录，不新增")
+    ja.add_argument("--json", action="store_true", help="输出完整 JSON")
+
     wt = sub.add_parser("watch", help="从当前持仓生成止盈/止损/追踪止盈监控规则草案")
     wt.add_argument("--ledger", action="append", help=ledger_help)
     wt.add_argument("--db", help="从 SQLite order_events 补充成交")
@@ -821,9 +836,25 @@ def _run_risk(args: argparse.Namespace) -> int:
     return 0
 
 
+def _default_journal_ledgers() -> list[str]:
+    """默认账本：按序合并实际存在的台账文件（含补录台账）。"""
+    base = Path(".openalpha")
+    candidates = (
+        "broker_audit.jsonl",
+        "paper_orders.jsonl",
+        "manual_orders.jsonl",
+        "live_orders.jsonl",
+        "trades_export.jsonl",
+    )
+    existing = [str(base / name) for name in candidates if (base / name).is_file()]
+    return existing or [str(base / "broker_audit.jsonl")]
+
+
 def _journal_ledgers(args: argparse.Namespace) -> list[str]:
     paths = [str(item) for item in (getattr(args, "ledger", None) or [])]
-    return paths or [str(Path(".openalpha") / "broker_audit.jsonl")]
+    if paths:
+        return paths
+    return _default_journal_ledgers()
 
 
 def _journal_db(args: argparse.Namespace) -> database.LocalDatabase | None:
@@ -921,6 +952,66 @@ def _run_review(args: argparse.Namespace) -> int:
             )
     for gap in payload["gaps"][:5]:
         print(f"  缺口：{gap}")
+    print(journal.JOURNAL_DISCLAIMER)
+    return 0
+
+
+def _run_journal_add(args: argparse.Namespace) -> int:
+    ledger = Path(args.ledger) if args.ledger else journal.default_manual_ledger()
+    if args.undo:
+        try:
+            removed = journal.undo_last_trade(ledger)
+        except OSError as exc:
+            print(f"撤销失败：{exc}")
+            return 2
+        if removed is None:
+            print(f"补录台账中没有可撤销的记录：{ledger}")
+            return 1
+        print(
+            f"已撤销补录：{removed.get('symbol')} {removed.get('side')} "
+            f"{removed.get('quantity')} 股 @ {removed.get('price')}"
+        )
+    else:
+        missing = [
+            flag
+            for flag, value in (
+                ("--symbol", args.symbol),
+                ("--side", args.side),
+                ("--quantity", args.quantity),
+                ("--price", args.price),
+            )
+            if value in (None, "")
+        ]
+        if missing:
+            print(f"缺少参数：{' '.join(missing)}（或用 --undo 撤销最近一笔补录）")
+            return 2
+        try:
+            record = journal.record_trade(
+                ledger,
+                symbol=args.symbol,
+                side=args.side,
+                quantity=args.quantity,
+                price=args.price,
+                fee=args.fee,
+                ts=args.time,
+                note=args.note,
+            )
+        except (journal.JournalError, OSError) as exc:
+            print(f"补录失败：{exc}")
+            return 2
+        print(
+            f"已补录：{record['symbol']} {record['side']} {record['quantity']:g} 股 @ {record['price']} · "
+            f"费用 {record['fee']:.2f} · {record['submitted_at']}"
+        )
+        print(f"  台账：{ledger}")
+
+    ledgers = [str(ledger)] if args.ledger else _default_journal_ledgers()
+    payload = journal.review(ledgers=ledgers)
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    print("")
+    print(journal.render_summary(payload))
     print(journal.JOURNAL_DISCLAIMER)
     return 0
 
@@ -1345,6 +1436,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "journal":
         return _run_journal(args)
+    if args.command == "journal-add":
+        return _run_journal_add(args)
     if args.command == "review":
         return _run_review(args)
     if args.command == "watch":

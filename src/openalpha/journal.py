@@ -17,8 +17,10 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
 SCHEMA = "openalpha.journal/v1"
@@ -37,11 +39,17 @@ FILL_EVENTS = frozenset(
         "live_fill",
         "filled",
         "order_filled",
+        "statement_trade",
+        "broker_trade",
     }
 )
 FILL_STATUSES = frozenset({"paper_filled", "manual", "filled"})
 BUY_SIDES = frozenset({"buy"})
 SELL_SIDES = frozenset({"sell"})
+
+# 补录入口：写独立的 manual_orders.jsonl，用 source 标记来源，便于只撤销本入口的记录。
+MANUAL_LEDGER_NAME = "manual_orders.jsonl"
+MANUAL_SOURCE = "journal_ui"
 
 TIME_KEYS = ("submitted_at", "recorded_at", "ts", "time", "created_at")
 
@@ -130,11 +138,16 @@ def normalize_record(record: Any) -> dict[str, Any] | None:
         return None
 
     plan_id = record.get("plan_id") or order.get("plan_id")
+    raw_fee = record.get("fees")
+    if raw_fee in (None, ""):
+        raw_fee = record.get("fee", 0)
+    fee = _num(raw_fee, "fee") or 0.0
     return {
         "symbol": symbol,
         "side": side,
         "quantity": float(quantity),
         "price": float(price),
+        "fee": float(fee),
         "ts": _first_time(record),
         "plan_id": str(plan_id) if plan_id else None,
         "order_id": record.get("order_id") or record.get("client_order_id") or order.get("client_order_id"),
@@ -185,8 +198,16 @@ def load_fills(
         raw.extend([item for item in records if isinstance(item, dict)])
 
     if db is not None:
+        events = "','".join(sorted(FILL_EVENTS))
+        sql = f"SELECT * FROM order_events WHERE event IN ('{events}') ORDER BY recorded_at"
         try:
-            rows = db.query("SELECT * FROM order_events ORDER BY recorded_at")["rows"]
+            result = db.query(sql, limit=500)
+            rows = result["rows"]
+            if result.get("truncated"):
+                gaps.append(
+                    "order_events 成交记录超过单次查询上限，账本可能不完整；"
+                    "请用 --ledger 直接读取原始台账"
+                )
         except Exception as exc:  # noqa: BLE001 - 查询失败只记缺口
             gaps.append(f"读取 order_events 失败：{exc}")
             rows = []
@@ -238,18 +259,23 @@ def rebuild(fills: Sequence[dict[str, Any]]) -> dict[str, Any]:
         quantity, price = fill["quantity"], fill["price"]
 
         if side in BUY_SIDES:
+            fee = float(fill.get("fee") or 0.0)
+            unit_cost = (price * quantity + fee) / quantity
             lots[symbol].append(
                 {
                     "quantity": quantity,
                     "price": price,
+                    "unit_cost": unit_cost,
                     "ts": fill.get("ts"),
                     "plan_id": fill.get("plan_id"),
                 }
             )
             continue
 
+        fee = float(fill.get("fee") or 0.0)
         remaining = quantity
         matched_cost = 0.0
+        matched_price_cost = 0.0
         matched_qty = 0.0
         weight_days = 0.0
         days_qty = 0.0
@@ -258,7 +284,8 @@ def rebuild(fills: Sequence[dict[str, Any]]) -> dict[str, Any]:
         while remaining > 1e-9 and lots[symbol]:
             lot = lots[symbol][0]
             take = min(remaining, lot["quantity"])
-            matched_cost += take * lot["price"]
+            matched_cost += take * lot["unit_cost"]
+            matched_price_cost += take * lot["price"]
             matched_qty += take
             days = _days_between(lot.get("ts"), fill.get("ts"))
             if days is not None:
@@ -283,16 +310,21 @@ def rebuild(fills: Sequence[dict[str, Any]]) -> dict[str, Any]:
                 f"{symbol} 卖出超过持仓 {remaining:g} 股，仅配对 {matched_qty:g} 股"
             )
 
-        avg_entry = matched_cost / matched_qty
-        pnl = (price - avg_entry) * matched_qty
+        avg_cost = matched_cost / matched_qty
+        avg_entry_price = matched_price_cost / matched_qty
+        buy_fee = matched_cost - matched_price_cost
+        sell_fee = fee * (matched_qty / quantity) if quantity else 0.0
+        total_fee = buy_fee + sell_fee
+        pnl = (price - avg_entry_price) * matched_qty - total_fee
         closed.append(
             {
                 "symbol": symbol,
                 "quantity": round(matched_qty, 6),
-                "entry_price": round(avg_entry, 4),
+                "entry_price": round(avg_entry_price, 4),
                 "exit_price": round(price, 4),
+                "fee": round(total_fee, 2),
                 "pnl": round(pnl, 2),
-                "pnl_pct": round(pnl / (avg_entry * matched_qty) * 100.0, 4) if avg_entry else None,
+                "pnl_pct": round(pnl / matched_cost * 100.0, 4) if matched_cost else None,
                 "holding_days": round(weight_days / days_qty, 2) if days_qty else None,
                 "entry_at": entry_ts,
                 "exit_at": fill.get("ts"),
@@ -306,12 +338,14 @@ def rebuild(fills: Sequence[dict[str, Any]]) -> dict[str, Any]:
         quantity = sum(lot["quantity"] for lot in items)
         if quantity <= 1e-9:
             continue
-        cost = sum(lot["quantity"] * lot["price"] for lot in items)
+        cost = sum(lot["quantity"] * lot["unit_cost"] for lot in items)
+        price_cost = sum(lot["quantity"] * lot["price"] for lot in items)
         positions.append(
             {
                 "symbol": symbol,
                 "quantity": round(quantity, 6),
                 "avg_cost": round(cost / quantity, 4),
+                "avg_price": round(price_cost / quantity, 4),
                 "cost_value": round(cost, 2),
                 "opened_at": items[0].get("ts"),
                 "lots": len(items),
@@ -577,6 +611,110 @@ def review(
     return payload
 
 
+def default_manual_ledger(root: str | Path | None = None) -> Path:
+    """补录台账的默认路径：``<root>/.openalpha/manual_orders.jsonl``。"""
+    base = Path(root) if root is not None else Path(".")
+    return base / ".openalpha" / "manual_orders.jsonl"
+
+
+def build_trade(
+    *,
+    symbol: Any,
+    side: Any,
+    quantity: Any,
+    price: Any,
+    fee: Any = 0.0,
+    ts: str | None = None,
+    note: str | None = None,
+    plan_id: str | None = None,
+    source: str = MANUAL_SOURCE,
+) -> dict[str, Any]:
+    """校验并构造一条 ``manual_order`` 台账记录（只构造，不写盘）。"""
+    symbol_text = str(symbol or "").strip().upper()
+    if not symbol_text:
+        raise JournalError("证券代码不能为空")
+    side_text = str(side or "").strip().lower()
+    if side_text not in (BUY_SIDES | SELL_SIDES):
+        raise JournalError("方向只能是 buy 或 sell")
+    qty = _num(quantity, "quantity")
+    if not qty or qty <= 0:
+        raise JournalError("成交数量必须为正数")
+    px = _num(price, "price")
+    if not px or px <= 0:
+        raise JournalError("成交价必须为正数")
+    fee_value = _num(fee, "fee") or 0.0
+    if fee_value < 0:
+        raise JournalError("费用不能为负数")
+
+    stamp = str(ts).strip() if ts else ""
+    if stamp:
+        parsed = _parse_ts(stamp)
+        if parsed is None:
+            raise JournalError(f"成交时间无法解析：{stamp}（建议 ISO8601，如 2026-11-28T14:30:00+08:00）")
+        stamp = parsed.astimezone().isoformat(timespec="seconds")
+    else:
+        stamp = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+    return {
+        "event": "manual_order",
+        "status": "manual",
+        "source": source,
+        "symbol": symbol_text,
+        "side": side_text,
+        "quantity": round(qty, 6),
+        "price": round(px, 6),
+        "fee": round(fee_value, 2),
+        "submitted_at": stamp,
+        "note": str(note).strip() if note else None,
+        "order": {
+            "symbol": symbol_text,
+            "side": side_text,
+            "quantity": round(qty, 6),
+            "price": round(px, 6),
+            "plan_id": plan_id,
+        },
+    }
+
+
+def append_trade(path: str | Path, record: dict[str, Any]) -> dict[str, Any]:
+    """把一条记录追加到本地台账（JSONL），不改动券商原始台账。"""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(record, ensure_ascii=False)
+    with target.open("a", encoding="utf-8") as handle:
+        handle.write(payload + "\n")
+    return record
+
+
+def record_trade(path: str | Path | None = None, **kwargs: Any) -> dict[str, Any]:
+    """校验 → 追加写入 → 返回落盘记录。``path`` 默认 ``.openalpha/manual_orders.jsonl``。"""
+    target = Path(path) if path else default_manual_ledger()
+    record = build_trade(**kwargs)
+    return append_trade(target, record)
+
+
+def undo_last_trade(path: str | Path | None = None, source: str = MANUAL_SOURCE) -> dict[str, Any] | None:
+    """撤销最近一条本入口写入的补录记录；只动补录文件，找不到返回 ``None``。"""
+    target = Path(path) if path else default_manual_ledger()
+    if not target.is_file():
+        return None
+    lines = target.read_text(encoding="utf-8").splitlines()
+    for index in range(len(lines) - 1, -1, -1):
+        raw = lines[index].strip()
+        if not raw:
+            continue
+        try:
+            record = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(record, dict) or record.get("source") != source:
+            continue
+        remaining = [line for pos, line in enumerate(lines) if pos != index and line.strip()]
+        target.write_text("\n".join(remaining) + ("\n" if remaining else ""), encoding="utf-8")
+        return record
+    return None
+
+
 def render_summary(payload: dict[str, Any]) -> str:
     """CLI 用的人读摘要。"""
     stats = payload.get("stats") or {}
@@ -611,14 +749,21 @@ def render_summary(payload: dict[str, Any]) -> str:
 __all__ = [
     "SCHEMA",
     "JOURNAL_DISCLAIMER",
+    "MANUAL_LEDGER_NAME",
+    "MANUAL_SOURCE",
     "JournalError",
+    "append_trade",
+    "build_trade",
+    "default_manual_ledger",
     "equity_curve",
     "load_fills",
     "mark_to_market",
     "normalize_record",
     "rebuild",
+    "record_trade",
     "render_summary",
     "review",
     "rules_from_positions",
     "summarize",
+    "undo_last_trade",
 ]

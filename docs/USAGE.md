@@ -12,7 +12,7 @@
 - [1. 安装与环境](#1-安装与环境)
 - [2. 五分钟跑通](#2-五分钟跑通)
 - [3. 先懂六个概念](#3-先懂六个概念)
-- [4. CLI 命令参考（19 个）](#4-cli-命令参考19-个)
+- [4. CLI 命令参考（19 个）](#4-cli-命令参考20-个)
 - [5. Web 工作台](#5-web-工作台)
 - [6. 数据体系：行情库、数据库与股票池](#6-数据体系行情库数据库与股票池)
 - [7. 三周期选股](#7-三周期选股)
@@ -187,14 +187,14 @@ PYTHONPATH=src python3 -m openalpha.cli screen --horizon short --limit 3
 
 ---
 
-## 4. CLI 命令参考（19 个）
+## 4. CLI 命令参考（20 个）
 
 命令总览：
 
 ```text
 research  feedback-add  feedback-list  issue-body  feedback-sync
 monitor   alert-list    broker         broker-log
-journal   review        watch
+journal   journal-add   review        watch
 screen    data          market-update  db
 backtest  risk          alert-plan
 ```
@@ -603,6 +603,7 @@ PYTHONPATH=src python3 -m openalpha.cli alert-plan --alerts alerts.json --plans 
 | `journal` | 查看当前持仓、已平仓交易与已实现盈亏 | `--ledger`（可重复）、`--db`、`--live-price`、`--json` |
 | `review` | 复盘统计：胜率、盈亏比、期望、连续亏损、处置效应 | 同上 |
 | `watch` | 从当前持仓生成止盈/止损/追踪止盈监控规则 | `--take-profit`（默认 8）、`--stop-loss`（默认 5）、`--trailing`、`--cooldown`（默认 30）、`--out` |
+| `journal-add` | **更新持仓**：补录一笔真实成交（写入本地补录台账） | `--symbol`、`--side`、`--quantity`、`--price`、`--fee`、`--time`、`--note`、`--ledger`、`--undo` |
 
 **数据来源**：默认读 `.openalpha/broker_audit.jsonl`；`--ledger` 可叠加多个台账；`--db` 会额外合并 SQLite `order_events`。
 
@@ -626,6 +627,29 @@ PYTHONPATH=src python3 -m openalpha.cli monitor --config monitor.json --once
 > **只统计已平仓**：`review` 的盈亏、胜率、盈亏比都基于已平仓交易；浮动盈亏必须显式 `--live-price` 或用 Web 勾选，取价失败只写缺口，不猜价。
 >
 > **阈值是纪律模板**：`watch` 生成的 8% / 5% 只是默认值，不是最优参数；成本价取自账本平均成本。
+
+**更新持仓（`journal-add`）**：持仓由成交推导，所以「更新持仓」= 补录成交，而不是直接改持仓数字。
+
+```bash
+# 买入 1000 股 @10，费用 5 元（费用计入成本）
+PYTHONPATH=src python3 -m openalpha.cli journal-add \
+  --symbol 600519 --side buy --quantity 1000 --price 10 --fee 5 \
+  --time 2026-11-20T10:00:00+08:00 --note "券商 App 手工下单"
+
+# 卖出 400 股 @12（FIFO 平仓，自动算已实现盈亏）
+PYTHONPATH=src python3 -m openalpha.cli journal-add --symbol 600519 --side sell --quantity 400 --price 12 --fee 6
+
+# 填错了：撤销最近一笔补录
+PYTHONPATH=src python3 -m openalpha.cli journal-add --undo
+```
+
+| 约定 | 说明 |
+| --- | --- |
+| 写入位置 | `.openalpha/manual_orders.jsonl`，`source=journal_ui`，**不改动券商原台账**（`broker_audit` / `paper_orders` / `trades_export`） |
+| 成本口径 | 买入成本 = 数量 × 价格 + 费用；卖出按净收入（金额 − 费用）算已实现 |
+| 撤销范围 | 只删本入口写入的记录；对账单导入的成交不会被撤销 |
+| 幂等 | 同一笔不要重复补录；账本不按金额去重，重复补录会重复计持仓 |
+| 默认账本 | 工作台/CLI 默认已包含 `manual_orders.jsonl`，补录后无需改路径 |
 
 ---
 
@@ -665,7 +689,7 @@ PYTHONPATH=src python3 -m openalpha.web.server --port 8765 --live-price --allow-
 | 交易与执行 | 交易员工作台 | 七项交易规则任选，输出检查项与缺口 |
 | | 监控告警 | 配置规则、单次扫描、查看告警 |
 | | 券商下单 | 计划登记、风控预演、纸面提交、审计链 |
-| | 交易复盘 | 持仓、已平仓盈亏、复盘指标、一键生成监控规则 |
+| | 交易复盘 | 更新持仓（补录成交）、持仓、已平仓盈亏、复盘指标、一键生成监控规则 |
 | | 进阶分析 | 回测、组合风险、告警编排 |
 | 系统与协作 | 数据源健康 | provider 最近调用状态、耗时、失败原因 |
 | | 反馈闭环 | 录反馈、生成 issue 正文、模拟同步 |
@@ -1148,6 +1172,27 @@ PYTHONPATH=src python3 -m openalpha.cli watch --out monitor.json   # 持仓变�
 ```
 
 > 账本只认台账里真实记录过的成交。手工在券商 App 下的单，用 `broker --broker manual` 补录，才能进复盘；不补录就不会被统计，也不会被「假设」出来。
+
+### 10.6 接入历史对账单（本地）
+
+券商导出的对账单可以先清洗成 JSON、导入 MySQL 做汇总，再导出成本地台账；`journal` / `review` / 工作台「交易复盘」页会自动读取，不需要每次启动都连数据库。
+
+```bash
+# 1) 对账单 xls → out/import/trades.json（清洗、去重、保留原始 22 字段）
+# 2) 可选：导入 MySQL 并生成汇总表/视图
+python3 scripts/import_trades_mysql.py --ask-password
+python3 scripts/build_trade_summary.py --ask-password
+# 3) 导出为 journal 台账（只写本地 .openalpha/trades_export.jsonl）
+python3 scripts/export_mysql_to_journal.py --ask-password
+# 4) 复盘（自动合并 broker 台账 + 历史对账单）
+python3 -m openalpha.cli journal
+python3 -m openalpha.cli review
+```
+
+- 导出记录 `event=statement_trade`，带 `fee`（手续费+印花税+过户费+其他费），所以盈亏与 MySQL 汇总**同口径（含费用）**。
+- **平仓笔数口径**：`journal` 按卖出委托聚合（一次卖出=一笔），MySQL `trade_pnl` 按批次配对计数（一次卖出可能拆成多批），后者更大；两者**已实现金额一致**，差异仅来自分组舍入。
+- **账本边界**：对账单覆盖不到更早的建仓时，卖出会出现「无对应持仓」缺口。这些交易不计入已实现盈亏，也不臆造成本，缺口会在 `gaps` 里列出。
+- 导出的 `trades_export.jsonl` 属于本地账本，默认被 `.gitignore` 忽略，不会随仓库分发。
 
 ---
 

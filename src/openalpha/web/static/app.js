@@ -1021,6 +1021,24 @@ async function loadJournal() {
   }
 }
 
+function renderJournalTrade(data, prefix) {
+  var record = data.recorded || data.removed || {};
+  var action = data.removed ? '已撤销' : '已记录';
+  var html = '<div class="notice">' + prefix + ' · ' + action + ' ' + esc(record.symbol || '') + ' ' +
+    esc(record.side === 'sell' ? '卖出' : '买入') + ' ' + fmt(record.quantity, 0) + ' 股 @ ' +
+    fmt(record.price, 3) + (record.fee ? ' · 费用 ' + fmt(record.fee, 2) : '') + '</div>';
+  var focus = record.symbol;
+  var position = (data.positions || []).filter(function (p) { return p.symbol === focus; })[0];
+  if (position) {
+    html += '<p class="hint">当前持仓 ' + esc(position.symbol) + ' ' + fmt(position.quantity, 0) +
+      ' 股 · 成本 ' + fmt(position.avg_cost, 4) + ' · 成本额 ' + fmt(position.cost_value, 2) + '</p>';
+  } else {
+    html += '<p class="hint">该标的已无持仓（已全部平仓或撤销后归零）。</p>';
+  }
+  html += '<p class="hint">补录台账：' + esc(data.ledger || '') + '</p>';
+  setHTML('jn-trade-result', html);
+}
+
 function bindJournal() {
   var form = $('jn-form');
   if (form) form.addEventListener('submit', async function (event) {
@@ -1034,6 +1052,57 @@ function bindJournal() {
       toast('账本已刷新');
     } catch (err) { showError('jn-result', err); }
   });
+  var tradeForm = $('jn-trade-form');
+  if (tradeForm) tradeForm.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    var payload = {
+      symbol: ($('jn-trade-symbol').value || '').trim(),
+      side: $('jn-trade-side').value,
+      quantity: $('jn-trade-qty').value,
+      price: $('jn-trade-price').value,
+      fee: $('jn-trade-fee').value || 0,
+      note: ($('jn-trade-note').value || '').trim(),
+      mark: $('jn-mark').checked
+    };
+    var time = ($('jn-trade-time').value || '').trim();
+    if (time) payload.time = time;
+    try {
+      setHTML('jn-trade-result', loadingHTML('正在写入补录台账并重算持仓…'));
+      var data = await api('/api/journal/trades', { method: 'POST', body: JSON.stringify(payload) });
+      renderJournalTrade(data, '补录结果');
+      renderJournal(data);
+      tradeForm.reset();
+      toast('持仓已更新');
+    } catch (err) { showError('jn-trade-result', err); }
+  });
+
+  var undoBtn = $('jn-trade-undo');
+  if (undoBtn) undoBtn.addEventListener('click', async function () {
+    try {
+      setHTML('jn-trade-result', loadingHTML('正在撤销最近一笔补录…'));
+      var data = await api('/api/journal/trades', {
+        method: 'POST', body: JSON.stringify({ undo: true, mark: $('jn-mark').checked })
+      });
+      renderJournalTrade(data, '撤销结果');
+      renderJournal(data);
+      toast('已撤销最近一笔补录');
+    } catch (err) { showError('jn-trade-result', err); }
+  });
+
+  var markBtn = $('jn-trade-mark');
+  if (markBtn) markBtn.addEventListener('click', async function () {
+    try {
+      setHTML('jn-result', loadingHTML('正在取最新价…'));
+      var data = await api('/api/journal', { method: 'POST', body: JSON.stringify({ mark: true }) });
+      renderJournal(data);
+      var marks = data.marks || {};
+      setHTML('jn-trade-result', '<div class="notice">已按最新价重估 ' + fmt((data.positions || []).length, 0) +
+        ' 只持仓 · 市值 ' + fmt(marks.total_value, 2) + ' · 浮动盈亏 ' +
+        fmt(marks.unrealized_pnl, 2) + '</div>' + listBlock('取价缺口', marks.gaps));
+      toast('市值已刷新');
+    } catch (err) { showError('jn-trade-result', err); }
+  });
+
   var rulesBtn = $('jn-rules');
   if (rulesBtn) rulesBtn.addEventListener('click', async function () {
     try {

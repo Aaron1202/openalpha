@@ -202,5 +202,142 @@ class WebTests(unittest.TestCase):
         self.assertEqual(payload["positions"][0]["symbol"], "600519")
 
 
+class TradeEntryTests(unittest.TestCase):
+    """更新持仓入口：补录成交写入本地台账、费用计入成本、撤销只删本入口记录。"""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="oa-journal-add-"))
+        self.ledger = self.tmp / ".openalpha" / journal.MANUAL_LEDGER_NAME
+
+    def test_build_trade_rejects_bad_input(self) -> None:
+        with self.assertRaises(journal.JournalError):
+            journal.build_trade(symbol="", side="buy", quantity=100, price=10)
+        with self.assertRaises(journal.JournalError):
+            journal.build_trade(symbol="600519", side="hold", quantity=100, price=10)
+        with self.assertRaises(journal.JournalError):
+            journal.build_trade(symbol="600519", side="buy", quantity=0, price=10)
+        with self.assertRaises(journal.JournalError):
+            journal.build_trade(symbol="600519", side="buy", quantity=100, price=-1)
+        with self.assertRaises(journal.JournalError):
+            journal.build_trade(symbol="600519", side="buy", quantity=100, price=10, fee=-1)
+        with self.assertRaises(journal.JournalError):
+            journal.build_trade(symbol="600519", side="buy", quantity=100, price=10, ts="not-a-date")
+
+    def test_record_trade_updates_position_with_fee(self) -> None:
+        journal.record_trade(
+            self.ledger,
+            symbol="600519",
+            side="buy",
+            quantity=1000,
+            price=10.0,
+            fee=5.0,
+            ts="2026-11-20T10:00:00+08:00",
+        )
+        payload = journal.review(ledgers=[str(self.ledger)])
+        self.assertEqual(payload["fills_count"], 1)
+        position = payload["positions"][0]
+        self.assertEqual(position["symbol"], "600519")
+        self.assertEqual(position["quantity"], 1000.0)
+        self.assertAlmostEqual(position["avg_cost"], 10.005)
+        self.assertAlmostEqual(position["cost_value"], 10005.0)
+
+    def test_sell_after_buy_books_realized_pnl(self) -> None:
+        journal.record_trade(
+            self.ledger, symbol="600519", side="buy", quantity=1000, price=10.0,
+            fee=5.0, ts="2026-11-20T10:00:00+08:00",
+        )
+        journal.record_trade(
+            self.ledger, symbol="600519", side="sell", quantity=400, price=12.0,
+            fee=6.0, ts="2026-11-25T14:00:00+08:00",
+        )
+        payload = journal.review(ledgers=[str(self.ledger)])
+        self.assertEqual(payload["stats"]["count"], 1)
+        self.assertAlmostEqual(payload["stats"]["total_pnl"], 792.0)
+        self.assertEqual(payload["positions"][0]["quantity"], 600.0)
+
+    def test_undo_only_removes_own_records(self) -> None:
+        self.ledger.parent.mkdir(parents=True, exist_ok=True)
+        imported = fill("000858", "buy", 100, 20.0, "2026-11-01T09:30:00+00:00")
+        imported["source"] = "statement"
+        self.ledger.write_text(json.dumps(imported, ensure_ascii=False) + "\n", encoding="utf-8")
+        journal.record_trade(
+            self.ledger, symbol="600519", side="buy", quantity=100, price=10.0,
+            ts="2026-11-20T10:00:00+08:00",
+        )
+        removed = journal.undo_last_trade(self.ledger)
+        self.assertEqual(removed["symbol"], "600519")
+        self.assertIsNone(journal.undo_last_trade(self.ledger))
+        payload = journal.review(ledgers=[str(self.ledger)])
+        self.assertEqual(payload["fills_count"], 1)
+        self.assertEqual(payload["positions"][0]["symbol"], "000858")
+
+    def test_cli_journal_add_and_undo(self) -> None:
+        buffer = StringIO()
+        with redirect_stdout(buffer):
+            code = cli.main([
+                "journal-add", "--ledger", str(self.ledger), "--symbol", "600519",
+                "--side", "buy", "--quantity", "100", "--price", "10", "--fee", "1",
+                "--time", "2026-11-20T10:00:00+08:00",
+            ])
+        self.assertEqual(code, 0)
+        self.assertIn("已补录", buffer.getvalue())
+        self.assertIn("持仓 600519 100 股", buffer.getvalue())
+
+        buffer = StringIO()
+        with redirect_stdout(buffer):
+            code = cli.main(["journal-add", "--ledger", str(self.ledger), "--undo"])
+        self.assertEqual(code, 0)
+        self.assertIn("已撤销补录", buffer.getvalue())
+
+        buffer = StringIO()
+        with redirect_stdout(buffer):
+            code = cli.main(["journal-add", "--ledger", str(self.ledger)])
+        self.assertEqual(code, 2)
+        self.assertIn("缺少参数", buffer.getvalue())
+
+    def test_cli_undo_without_records(self) -> None:
+        buffer = StringIO()
+        with redirect_stdout(buffer):
+            code = cli.main(["journal-add", "--ledger", str(self.ledger), "--undo"])
+        self.assertEqual(code, 1)
+        self.assertIn("没有可撤销", buffer.getvalue())
+
+
+class WebTradeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="oa-journal-trade-"))
+        (self.tmp / ".openalpha").mkdir(parents=True, exist_ok=True)
+        self.app = WebApp(root=self.tmp, db=LocalDatabase(self.tmp / "db.sqlite"))
+
+    def post(self, payload: dict) -> tuple[int, dict]:
+        return self.app.api("POST", "/api/journal/trades", json.dumps(payload).encode())
+
+    def test_record_then_undo(self) -> None:
+        status, payload = self.post({
+            "symbol": "600519", "side": "buy", "quantity": 200, "price": 1500,
+            "fee": 15, "time": "2026-11-26T10:30:00+08:00",
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["recorded"]["quantity"], 200.0)
+        self.assertEqual(payload["positions"][0]["symbol"], "600519")
+        self.assertAlmostEqual(payload["positions"][0]["avg_cost"], 1500.075)
+        self.assertTrue(payload["ledger"].endswith(journal.MANUAL_LEDGER_NAME))
+
+        status, payload = self.post({"undo": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["removed"]["symbol"], "600519")
+        self.assertEqual(payload["positions"], [])
+
+    def test_bad_input_returns_400(self) -> None:
+        status, payload = self.post({"symbol": "600519", "side": "hold", "quantity": 1, "price": 1})
+        self.assertEqual(status, 400)
+        self.assertIn("方向", payload["error"])
+
+    def test_undo_without_records_returns_400(self) -> None:
+        status, payload = self.post({"undo": True})
+        self.assertEqual(status, 400)
+        self.assertIn("没有可撤销", payload["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

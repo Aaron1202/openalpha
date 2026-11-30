@@ -205,7 +205,16 @@ class WebApp:
         if isinstance(ledgers, str):
             ledgers = [ledgers]
         if not ledgers:
-            ledgers = [str(Path(self.root) / ".openalpha" / "broker_audit.jsonl")]
+            base = Path(self.root) / ".openalpha"
+            candidates = (
+                "broker_audit.jsonl",
+                "paper_orders.jsonl",
+                "manual_orders.jsonl",
+                "live_orders.jsonl",
+                "trades_export.jsonl",
+            )
+            existing = [str(base / name) for name in candidates if (base / name).is_file()]
+            ledgers = existing or [str(base / "broker_audit.jsonl")]
         quote_fn = None
         if payload.get("mark"):
             provider = self.quote_provider
@@ -254,6 +263,40 @@ class WebApp:
             "gaps": book.get("gaps") or [],
             "disclaimer": journal.JOURNAL_DISCLAIMER,
         }
+
+    def _journal_trade(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """补录/撤销一笔成交，然后重建账本返回给前端。"""
+        base = Path(self.root) / ".openalpha"
+        target = Path(str(payload["ledger"])) if payload.get("ledger") else base / journal.MANUAL_LEDGER_NAME
+        result: dict[str, Any] = {"ledger": str(target)}
+        if payload.get("undo"):
+            removed = journal.undo_last_trade(target)
+            if removed is None:
+                raise ValueError(f"补录台账中没有可撤销的记录：{target}")
+            result["removed"] = removed
+        else:
+            result["recorded"] = journal.record_trade(
+                target,
+                symbol=payload.get("symbol"),
+                side=payload.get("side"),
+                quantity=payload.get("quantity"),
+                price=payload.get("price"),
+                fee=payload.get("fee", 0),
+                ts=payload.get("time") or None,
+                note=payload.get("note") or None,
+            )
+
+        ledgers = payload.get("ledgers")
+        if not ledgers and payload.get("ledger"):
+            ledgers = [str(target)]
+        book = self._journal({"mark": bool(payload.get("mark")), **({"ledgers": ledgers} if ledgers else {})})
+        book.update(result)
+        # 把刚补录/撤销的标的持仓顶到前面，便于前端高亮
+        focus = (result.get("recorded") or result.get("removed") or {}).get("symbol")
+        if focus:
+            positions = book.get("positions") or []
+            book["positions"] = sorted(positions, key=lambda item: item.get("symbol") != focus)
+        return book
 
     def _backtest(self, payload: dict[str, Any]) -> dict[str, Any]:
         bars = payload.get("bars")
@@ -545,6 +588,8 @@ class WebApp:
                 return 200, self._journal(payload)
             if route == "/api/journal/rules" and method == "POST":
                 return 200, self._journal_rules(self._body(body))
+            if route == "/api/journal/trades" and method == "POST":
+                return 200, self._journal_trade(self._body(body))
             if route == "/api/portfolio-risk" and method == "POST":
                 return 200, self._portfolio_risk(self._body(body))
             if route == "/api/alert-plan" and method == "POST":
